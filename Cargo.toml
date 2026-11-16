@@ -3,15 +3,16 @@ name = "mp4"
 version = "0.14.0"
 authors = ["Alf <alf.g.jr@gmail.com>"]
 edition = "2024"
-description = "MP4 reader and writer library in Rust."
-documentation = "https://docs.rs/mp4"
+description = "MP4 reader and writer library in Rust (strawlab fork)."
 readme = "README.md"
-homepage = "https://github.com/alfg/mp4-rust"
-repository = "https://github.com/alfg/mp4-rust"
+repository = "https://github.com/strawlab/mp4-rust"
 keywords = ["mp4", "iso-mp4", "isobmff", "video", "multimedia"]
 license = "MIT"
 rust-version = "1.100"
-include = ["src", "benches", "Cargo.toml", "README", "LICENSE"]
+include = ["src", "benches", "Cargo.toml", "README.md", "LICENSE"]
+# The crates.io name `mp4` belongs to the upstream project. This fork is used
+# as a git dependency.
+publish = false
 
 [dependencies]
 thiserror = "2.0.21"

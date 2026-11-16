@@ -1,17 +1,27 @@
 # mp4
 > MP4 Reader and Writer in Rust 🦀
 
+This is [strawlab](https://github.com/strawlab)'s fork of
+[alfg/mp4-rust](https://github.com/alfg/mp4-rust), whose last commit is from
+August 2023. Changes over upstream 0.14.0 include:
+
+* writing edit lists (`elst`), negative composition offsets (`ctts` version
+  1) and the `cslg` box, for streams with B-frames;
+* the `avcC` fields for chroma format and bit depths (High profiles), read and
+  written;
+* reading damaged or hostile files returns errors instead of panicking,
+  looping forever or allocating without bound (tested by reading every
+  truncation and many one-byte and one-word changes of the sample files);
+* writing returns errors instead of truncating values that do not fit their
+  fields;
+* Rust 2024 edition, rust 1.100 or later, strict lints, no `unsafe`.
+
+The crate is not published; use it as a git dependency (see Install).
+
 `mp4` is a Rust library to read and write ISO-MP4 files. This package contains MPEG-4 specifications defined in parts:
 * [ISO/IEC 14496-12](https://en.wikipedia.org/wiki/ISO/IEC_base_media_file_format) - ISO Base Media File Format (QuickTime, MPEG-4, etc)
 * [ISO/IEC 14496-14](https://en.wikipedia.org/wiki/MPEG-4_Part_14) - MP4 file format
 * ISO/IEC 14496-17 - Streaming text format
-
-https://crates.io/crates/mp4
-
-[![Crates.io](https://img.shields.io/crates/v/mp4)](https://crates.io/crates/mp4)
-[![Crates.io](https://img.shields.io/crates/d/mp4)](https://crates.io/crates/mp4)
-[![Docs](https://img.shields.io/badge/docs-online-5023dd.svg?style=flat-square)](https://docs.rs/mp4)
-[![Rust](https://github.com/alfg/mp4-rust/workflows/Rust/badge.svg)](https://github.com/alfg/mp4-rust/actions)
 
 #### Example
 ```rust
@@ -20,7 +30,7 @@ use std::io::{BufReader};
 use mp4::{Result};
 
 fn main() -> Result<()> {
-    let f = File::open("tests/samples/minimal.mp4").unwrap();
+    let f = File::open("tests/samples/minimal.mp4")?;
     let size = f.metadata()?.len();
     let reader = BufReader::new(f);
 
@@ -33,12 +43,9 @@ fn main() -> Result<()> {
     // Use available methods.
     println!("size: {}", mp4.size());
 
-    let mut compatible_brands = String::new();
-    for brand in mp4.compatible_brands().iter() {
-        compatible_brands.push_str(&brand.to_string());
-        compatible_brands.push_str(",");
-    }
-    println!("compatible brands: {}", compatible_brands);
+    let compatible_brands: Vec<String> =
+        mp4.compatible_brands().iter().map(ToString::to_string).collect();
+    println!("compatible brands: {}", compatible_brands.join(","));
     println!("duration: {:?}", mp4.duration());
 
     // Track info.
@@ -58,32 +65,26 @@ fn main() -> Result<()> {
 See [examples/](examples/) for more examples.
 
 #### Install
-```
-cargo add mp4
-```
-or add to your `Cargo.toml`:
+Add to your `Cargo.toml`, with the revision you want:
 ```toml
-mp4 = "0.14.0"
+mp4 = { git = "https://github.com/strawlab/mp4-rust", rev = "..." }
 ```
 
 #### Documentation
-* https://docs.rs/mp4/
+```
+cargo doc --open
+```
 
 ## Development
 
 #### Requirements
-* [Rust](https://www.rust-lang.org/)
+* [Rust](https://www.rust-lang.org/) 1.100 or later
 
 #### Build
 ```
 cargo build
 ```
 
-#### Lint and Format
-```
-cargo clippy --fix
-cargo fmt --all
-```
 
 #### Run Examples
 * `mp4info`
@@ -115,11 +116,11 @@ cargo fmt --all -- --check
 ```
 
 #### Run Clippy
-Run Clippy tests to catch common lints and mistakes.
+The lints are configured in `Cargo.toml`; CI allows no warnings.
 
 ```
 rustup component add clippy
-cargo clippy --no-deps -- -D warnings
+cargo clippy --all-targets -- -D warnings
 ```
 
 #### Run Benchmark Tests
@@ -131,7 +132,7 @@ View HTML report at `target/criterion/report/index.html`
 
 #### Generate Docs
 ```
-cargo docs
+cargo doc --no-deps
 ```
 
 View at `target/doc/mp4/index.html`
