@@ -209,3 +209,33 @@ fn test_read_fragments() {
     let eos = mp4_fragment.read_sample(1, 2);
     assert!(eos.is_err());
 }
+
+/// Read `tests/samples/minimal.mp4` with the 4 bytes at `pos` replaced by
+/// `value`, big-endian.
+fn read_minimal_with_u32_at(pos: usize, value: u32) -> mp4::Result<()> {
+    let mut data = fs::read("tests/samples/minimal.mp4").unwrap();
+    data[pos..pos + 4].copy_from_slice(&value.to_be_bytes());
+    let size = data.len() as u64;
+    Mp4Reader::read_header(std::io::Cursor::new(data), size).map(|_| ())
+}
+
+#[test]
+fn test_read_child_box_too_small() {
+    // The size of the mvhd box, the first child of moov (at 32). Sizes
+    // smaller than a box header used to make the reader seek backwards and
+    // loop forever.
+    const MVHD: usize = 40;
+    assert!(read_minimal_with_u32_at(MVHD, 0x6c).is_ok());
+    for size in [0, 4, 7] {
+        let err = read_minimal_with_u32_at(MVHD, size).unwrap_err();
+        assert!(matches!(err, mp4::Error::InvalidData(_)), "{size}: {err}");
+    }
+}
+
+#[test]
+fn test_read_child_box_beyond_parent() {
+    // An mvhd box larger than the moov box containing it, but not than the
+    // file.
+    let err = read_minimal_with_u32_at(40, 0x4f9).unwrap_err();
+    assert!(matches!(err, mp4::Error::InvalidData(_)), "{err}");
+}

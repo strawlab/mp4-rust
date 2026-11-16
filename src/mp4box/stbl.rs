@@ -97,13 +97,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for StblBox {
         let end = start + size;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "stbl box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::StsdBox => {

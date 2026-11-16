@@ -47,13 +47,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for DinfBox {
         let end = start + size;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "dinf box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::DrefBox => {
@@ -159,13 +154,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for DrefBox {
             }
 
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "dinf box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::UrlBox => {

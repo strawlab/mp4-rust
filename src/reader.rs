@@ -32,16 +32,13 @@ impl<R: Read + Seek> Mp4Reader<R> {
             // Get box header.
             let header = BoxHeader::read(&mut reader)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "file contains a box with a larger size than it",
-                ));
-            }
 
-            // Break if size zero BoxHeader, which can result in dead-loop.
+            // A box of size 0 extends to the end of the file. Its contents
+            // are not read.
             if s == 0 {
                 break;
             }
+            header.check_within(&mut reader, size)?;
 
             // Match and parse the atom boxes.
             match name {
@@ -144,16 +141,13 @@ impl<R: Read + Seek> Mp4Reader<R> {
             // Get box header.
             let header = BoxHeader::read(&mut reader)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "file contains a box with a larger size than it",
-                ));
-            }
 
-            // Break if size zero BoxHeader, which can result in dead-loop.
+            // A box of size 0 extends to the end of the file. Its contents
+            // are not read.
             if s == 0 {
                 break;
             }
+            header.check_within(&mut reader, size)?;
 
             // Match and parse the atom boxes.
             match name {

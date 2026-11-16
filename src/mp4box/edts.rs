@@ -52,13 +52,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for EdtsBox {
 
         let mut edts = EdtsBox::new();
 
-        let header = BoxHeader::read(reader)?;
+        let header = BoxHeader::read_within(reader, start + size)?;
         let BoxHeader { name, size: s } = header;
-        if s > size {
-            return Err(Error::InvalidData(
-                "edts box contains a box with a larger size than it",
-            ));
-        }
 
         if let BoxType::ElstBox = name {
             let elst = ElstBox::read_box(reader, s)?;

@@ -120,12 +120,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for Vp09Box {
         let end_code: u16 = reader.read_u16::<BigEndian>()?;
 
         let vpcc = {
-            let header = BoxHeader::read(reader)?;
-            if header.size > size {
-                return Err(Error::InvalidData(
-                    "vp09 box contains a box with a larger size than it",
-                ));
-            }
+            let header = BoxHeader::read_within(reader, start + size)?;
             VpccBox::read_box(reader, header.size)?
         };
 

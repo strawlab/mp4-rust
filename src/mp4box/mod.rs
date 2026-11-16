@@ -309,6 +309,32 @@ impl BoxHeader {
         }
     }
 
+    /// Read the header of a box which must lie within a parent box ending at
+    /// file position `parent_end` (for a box at the top level, the end of the
+    /// file).
+    ///
+    /// Besides what [`BoxHeader::read`] checks, this rejects a box smaller
+    /// than its header, which would make a reader seek backwards (and so loop
+    /// forever), and a box extending beyond its parent.
+    pub(crate) fn read_within<R: Read + Seek>(reader: &mut R, parent_end: u64) -> Result<Self> {
+        let header = Self::read(reader)?;
+        header.check_within(reader, parent_end)?;
+        Ok(header)
+    }
+
+    /// The checks of [`BoxHeader::read_within`], for a header just read from
+    /// `reader`.
+    pub(crate) fn check_within<S: Seek>(&self, reader: &mut S, parent_end: u64) -> Result<()> {
+        if self.size < HEADER_SIZE {
+            return Err(Error::InvalidData("box size smaller than its header"));
+        }
+        let end = box_start(reader)?.checked_add(self.size);
+        if end.is_none_or(|end| end > parent_end) {
+            return Err(Error::InvalidData("box extends beyond its parent"));
+        }
+        Ok(())
+    }
+
     pub fn write<W: Write>(&self, writer: &mut W) -> Result<u64> {
         if self.size > u32::MAX as u64 {
             writer.write_u32::<BigEndian>(1)?;
@@ -336,7 +362,10 @@ pub fn write_box_header_ext<W: Write>(w: &mut W, v: u8, f: u32) -> Result<u64> {
 }
 
 pub fn box_start<R: Seek>(seeker: &mut R) -> Result<u64> {
-    Ok(seeker.stream_position()? - HEADER_SIZE)
+    seeker
+        .stream_position()?
+        .checked_sub(HEADER_SIZE)
+        .ok_or(Error::InvalidData("box starts before the stream"))
 }
 
 pub fn skip_bytes<S: Seek>(seeker: &mut S, size: u64) -> Result<()> {

@@ -114,7 +114,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
         let mut hdlr = None;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
 
             match name {
@@ -144,7 +144,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
             MDIR => {
                 while current < end {
                     // Get box header.
-                    let header = BoxHeader::read(reader)?;
+                    let header = BoxHeader::read_within(reader, end)?;
                     let BoxHeader { name, size: s } = header;
 
                     match name {
@@ -167,7 +167,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
 
                 while current < end {
                     // Get box header.
-                    let header = BoxHeader::read(reader)?;
+                    let header = BoxHeader::read_within(reader, end)?;
                     let BoxHeader { name, size: s } = header;
 
                     match name {
