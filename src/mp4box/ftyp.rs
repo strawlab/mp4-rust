@@ -2,7 +2,10 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FourCC, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start,
+    skip_bytes_to,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct FtypBox {
@@ -12,10 +15,12 @@ pub struct FtypBox {
 }
 
 impl FtypBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::FtypBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + 8 + (4 * self.compatible_brands.len() as u64)
     }
@@ -31,12 +36,12 @@ impl Mp4Box for FtypBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
         let mut compatible_brands = Vec::new();
-        for brand in self.compatible_brands.iter() {
+        for brand in &self.compatible_brands {
             compatible_brands.push(brand.to_string());
         }
         let s = format!(
@@ -83,7 +88,7 @@ impl<W: Write> WriteBox<&mut W> for FtypBox {
 
         writer.write_u32::<BigEndian>((&self.major_brand).into())?;
         writer.write_u32::<BigEndian>(self.minor_version)?;
-        for b in self.compatible_brands.iter() {
+        for b in &self.compatible_brands {
             writer.write_u32::<BigEndian>(b.into())?;
         }
         Ok(size)

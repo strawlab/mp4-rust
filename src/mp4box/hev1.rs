@@ -2,7 +2,10 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FixedPointU16, HEADER_SIZE, HevcConfig, Mp4Box, ReadBox, Result,
+    WriteBox, box_start, skip_bytes, skip_bytes_to, value_u32, write_zeros,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hev1Box {
@@ -36,6 +39,7 @@ impl Default for Hev1Box {
 }
 
 impl Hev1Box {
+    #[must_use]
     pub fn new(config: &HevcConfig) -> Self {
         Hev1Box {
             data_reference_index: 1,
@@ -49,10 +53,12 @@ impl Hev1Box {
         }
     }
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::Hev1Box
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + 8 + 70 + self.hvcc.box_size()
     }
@@ -68,7 +74,7 @@ impl Mp4Box for Hev1Box {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -200,7 +206,7 @@ impl Mp4Box for HvcCBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -278,7 +284,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for HvcCBox {
 
                 reader.read_exact(&mut data)?;
 
-                nalus.push(HvcCArrayNalu { size, data })
+                nalus.push(HvcCArrayNalu { size, data });
             }
 
             arrays.push(HvcCArray {

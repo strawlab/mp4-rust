@@ -27,3 +27,23 @@ criterion = "0.8.2"
 [[bench]]
 name = "bench_main"
 harness = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+as_conversions = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# Box and field names from the specification (stss, stsc, stsz) are alike.
+similar_names = "allow"
+# Like missing_docs, left for a documentation pass.
+missing_errors_doc = "allow"

@@ -2,7 +2,11 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FixedPointU8, FixedPointU16, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box,
+    ReadBox, Result, WriteBox, box_start, read_box_header_ext, skip_bytes, skip_bytes_to, tkhd,
+    value_u8, value_u32, write_box_header_ext, write_zeros,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MvhdBox {
@@ -24,10 +28,12 @@ pub struct MvhdBox {
 }
 
 impl MvhdBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MvhdBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
         if self.version == 1 {
@@ -67,7 +73,7 @@ impl Mp4Box for MvhdBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -100,10 +106,10 @@ impl<R: Read + Seek> ReadBox<&mut R> for MvhdBox {
             )
         } else if version == 0 {
             (
-                reader.read_u32::<BigEndian>()? as u64,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
+                u64::from(reader.read_u32::<BigEndian>()?),
                 reader.read_u32::<BigEndian>()?,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
             )
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
@@ -209,7 +215,7 @@ mod tests {
             creation_time: 100,
             modification_time: 200,
             timescale: 1000,
-            duration: 634634,
+            duration: 634_634,
             rate: FixedPointU16::new(1),
             volume: FixedPointU8::new(1),
             matrix: tkhd::Matrix::default(),
@@ -236,7 +242,7 @@ mod tests {
             creation_time: 100,
             modification_time: 200,
             timescale: 1000,
-            duration: 634634,
+            duration: 634_634,
             rate: FixedPointU16::new(1),
             volume: FixedPointU8::new(1),
             matrix: tkhd::Matrix::default(),

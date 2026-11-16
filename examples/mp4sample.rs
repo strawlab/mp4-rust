@@ -15,7 +15,7 @@ fn main() {
     }
 
     if let Err(err) = samples(&args[1]) {
-        let _ = writeln!(io::stderr(), "{}", err);
+        let _ = writeln!(io::stderr(), "{err}");
     }
 }
 
@@ -27,13 +27,13 @@ fn samples<P: AsRef<Path>>(filename: &P) -> Result<()> {
     let mut mp4 = mp4::Mp4Reader::read_header(reader, size)?;
 
     for track_id in mp4.tracks().keys().copied().collect::<Vec<u32>>() {
-        let sample_count = mp4.sample_count(track_id).unwrap();
+        let sample_count = mp4.sample_count(track_id)?;
 
         for sample_idx in 0..sample_count {
             let sample_id = sample_idx + 1;
-            let sample = mp4.read_sample(track_id, sample_id);
+            let sample = mp4.read_sample(track_id, sample_id)?;
 
-            if let Some(ref samp) = sample.unwrap() {
+            if let Some(ref samp) = sample {
                 println!(
                     "[{}] start_time={} duration={} rendering_offset={} size={} is_sync={}",
                     sample_id,

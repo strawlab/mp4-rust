@@ -99,7 +99,7 @@ fn test_read_mp4() {
     assert_eq!(track1.video_profile().unwrap(), AvcProfile::AvcHigh);
     assert_eq!(track1.width(), 320);
     assert_eq!(track1.height(), 240);
-    assert_eq!(track1.bitrate(), 150200);
+    assert_eq!(track1.bitrate(), 150_200);
     assert_eq!(track1.frame_rate(), 25.00);
 
     // track #2
@@ -150,7 +150,7 @@ fn test_read_extended_audio_object_type() {
         15
     );
     assert_eq!(track.channel_config().unwrap(), ChannelConfig::Stereo);
-    assert_eq!(track.bitrate(), 839250);
+    assert_eq!(track.bitrate(), 839_250);
 }
 
 fn get_reader(path: &str) -> Mp4Reader<BufReader<File>> {
@@ -158,7 +158,7 @@ fn get_reader(path: &str) -> Mp4Reader<BufReader<File>> {
     let f_size = f.metadata().unwrap().len();
     let reader = BufReader::new(f);
 
-    mp4::Mp4Reader::read_header(reader, f_size).unwrap()
+    Mp4Reader::read_header(reader, f_size).unwrap()
 }
 
 #[test]

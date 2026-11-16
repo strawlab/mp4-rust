@@ -3,7 +3,10 @@ use std::io::{Read, Seek};
 use serde::Serialize;
 
 use crate::mp4box::meta::MetaBox;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, HEADER_SIZE, Mp4Box, ReadBox, Result, Write, WriteBox, box_start, skip_box,
+    skip_bytes_to,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct UdtaBox {
@@ -12,10 +15,12 @@ pub struct UdtaBox {
 }
 
 impl UdtaBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::UdtaBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         if let Some(meta) = &self.meta {
@@ -35,7 +40,7 @@ impl Mp4Box for UdtaBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {

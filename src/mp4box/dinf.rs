@@ -1,7 +1,11 @@
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BigEndian, BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox,
+    ReadBytesExt, Result, WriteBox, WriteBytesExt, box_start, read_box_header_ext, skip_box,
+    skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DinfBox {
@@ -9,10 +13,12 @@ pub struct DinfBox {
 }
 
 impl DinfBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::DinfBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + self.dref.box_size()
     }
@@ -28,7 +34,7 @@ impl Mp4Box for DinfBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -63,15 +69,13 @@ impl<R: Read + Seek> ReadBox<&mut R> for DinfBox {
             current = reader.stream_position()?;
         }
 
-        if dref.is_none() {
+        let Some(dref) = dref else {
             return Err(Error::BoxNotFound(BoxType::DrefBox));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
-        Ok(DinfBox {
-            dref: dref.unwrap(),
-        })
+        Ok(DinfBox { dref })
     }
 }
 
@@ -85,7 +89,7 @@ impl<W: Write> WriteBox<&mut W> for DinfBox {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct DrefBox {
+pub(crate) struct DrefBox {
     pub version: u8,
     pub flags: u32,
 
@@ -104,11 +108,7 @@ impl Default for DrefBox {
 }
 
 impl DrefBox {
-    pub fn get_type(&self) -> BoxType {
-        BoxType::DrefBox
-    }
-
-    pub fn get_size(&self) -> u64 {
+    pub(crate) fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if let Some(ref url) = self.url {
             size += url.box_size();
@@ -119,7 +119,7 @@ impl DrefBox {
 
 impl Mp4Box for DrefBox {
     fn box_type(&self) -> BoxType {
-        self.get_type()
+        BoxType::DrefBox
     }
 
     fn box_size(&self) -> u64 {
@@ -127,7 +127,7 @@ impl Mp4Box for DrefBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -197,7 +197,7 @@ impl<W: Write> WriteBox<&mut W> for DrefBox {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct UrlBox {
+pub(crate) struct UrlBox {
     pub version: u8,
     pub flags: u32,
     pub location: String,
@@ -214,11 +214,7 @@ impl Default for UrlBox {
 }
 
 impl UrlBox {
-    pub fn get_type(&self) -> BoxType {
-        BoxType::UrlBox
-    }
-
-    pub fn get_size(&self) -> u64 {
+    pub(crate) fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
 
         if !self.location.is_empty() {
@@ -231,7 +227,7 @@ impl UrlBox {
 
 impl Mp4Box for UrlBox {
     fn box_type(&self) -> BoxType {
-        self.get_type()
+        BoxType::UrlBox
     }
 
     fn box_size(&self) -> u64 {
@@ -239,7 +235,7 @@ impl Mp4Box for UrlBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {

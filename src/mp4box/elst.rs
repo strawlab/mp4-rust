@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct ElstBox {
@@ -30,10 +33,12 @@ pub struct ElstEntry {
 }
 
 impl ElstBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::ElstBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if self.computed_version() == 1 {
@@ -51,11 +56,11 @@ impl ElstBox {
     /// that may predate such an entry being added.
     fn computed_version(&self) -> u8 {
         let needs_v1 = self.entries.iter().any(|entry| {
-            entry.segment_duration > u32::MAX as u64
-                || entry.media_time > i32::MAX as i64
-                || entry.media_time < i32::MIN as i64
+            entry.segment_duration > u64::from(u32::MAX)
+                || entry.media_time > i64::from(i32::MAX)
+                || entry.media_time < i64::from(i32::MIN)
         });
-        if needs_v1 { 1 } else { 0 }
+        u8::from(needs_v1)
     }
 }
 
@@ -69,7 +74,7 @@ impl Mp4Box for ElstBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -116,8 +121,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for ElstBox {
                 )
             } else {
                 (
-                    reader.read_u32::<BigEndian>()? as u64,
-                    reader.read_i32::<BigEndian>()? as i64,
+                    u64::from(reader.read_u32::<BigEndian>()?),
+                    i64::from(reader.read_i32::<BigEndian>()?),
                 )
             };
 
@@ -149,7 +154,7 @@ impl<W: Write> WriteBox<&mut W> for ElstBox {
         write_box_header_ext(writer, version, self.flags)?;
 
         writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
-        for entry in self.entries.iter() {
+        for entry in &self.entries {
             if version == 1 {
                 writer.write_u64::<BigEndian>(entry.segment_duration)?;
                 writer.write_i64::<BigEndian>(entry.media_time)?;
@@ -177,7 +182,7 @@ mod tests {
             version: 0,
             flags: 0,
             entries: vec![ElstEntry {
-                segment_duration: 634634,
+                segment_duration: 634_634,
                 media_time: 0,
                 media_rate: 1,
                 media_rate_fraction: 0,
@@ -204,8 +209,8 @@ mod tests {
             version: 1,
             flags: 0,
             entries: vec![ElstEntry {
-                segment_duration: 634634,
-                media_time: i32::MAX as i64 + 1,
+                segment_duration: 634_634,
+                media_time: i64::from(i32::MAX) + 1,
                 media_rate: 1,
                 media_rate_fraction: 0,
             }],
@@ -264,7 +269,7 @@ mod tests {
             version: 0,
             flags: 0,
             entries: vec![ElstEntry {
-                segment_duration: u32::MAX as u64 + 1,
+                segment_duration: u64::from(u32::MAX) + 1,
                 media_time: 1024,
                 media_rate: 1,
                 media_rate_fraction: 0,

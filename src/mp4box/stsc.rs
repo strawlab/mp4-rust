@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct StscBox {
@@ -15,10 +18,12 @@ pub struct StscBox {
 }
 
 impl StscBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::StscBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + HEADER_EXT_SIZE + 4 + (12 * self.entries.len() as u64)
     }
@@ -42,7 +47,7 @@ impl Mp4Box for StscBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -83,14 +88,13 @@ impl<R: Read + Seek> ReadBox<&mut R> for StscBox {
         }
 
         let mut sample_id = 1;
-        for i in 0..entry_count {
+        for i in 0..entries.len() {
             let (first_chunk, samples_per_chunk) = {
-                let entry = entries.get_mut(i as usize).unwrap();
+                let entry = &mut entries[i];
                 entry.first_sample = sample_id;
                 (entry.first_chunk, entry.samples_per_chunk)
             };
-            if i < entry_count - 1 {
-                let next_entry = entries.get(i as usize + 1).unwrap();
+            if let Some(next_entry) = entries.get(i + 1) {
                 sample_id = next_entry
                     .first_chunk
                     .checked_sub(first_chunk)
@@ -120,7 +124,7 @@ impl<W: Write> WriteBox<&mut W> for StscBox {
         write_box_header_ext(writer, self.version, self.flags)?;
 
         writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
-        for entry in self.entries.iter() {
+        for entry in &self.entries {
             writer.write_u32::<BigEndian>(entry.first_chunk)?;
             writer.write_u32::<BigEndian>(entry.samples_per_chunk)?;
             writer.write_u32::<BigEndian>(entry.sample_description_index)?;

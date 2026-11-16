@@ -2,7 +2,11 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    AacConfig, BoxHeader, BoxType, Error, FixedPointU16, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box,
+    ReadBox, Result, WriteBox, box_start, read_box_header_ext, skip_bytes, skip_bytes_to,
+    value_u32, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Mp4aBox {
@@ -28,6 +32,7 @@ impl Default for Mp4aBox {
 }
 
 impl Mp4aBox {
+    #[must_use]
     pub fn new(config: &AacConfig) -> Self {
         Self {
             data_reference_index: 1,
@@ -38,10 +43,12 @@ impl Mp4aBox {
         }
     }
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::Mp4aBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + 8 + 20;
         if let Some(ref esds) = self.esds {
@@ -61,7 +68,7 @@ impl Mp4Box for Mp4aBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -179,12 +186,12 @@ impl Mp4Box for EsdsBox {
         HEADER_SIZE
             + HEADER_EXT_SIZE
             + 1
-            + size_of_length(ESDescriptor::desc_size()) as u64
-            + ESDescriptor::desc_size() as u64
+            + u64::from(size_of_length(ESDescriptor::desc_size()))
+            + u64::from(ESDescriptor::desc_size())
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -213,16 +220,16 @@ impl<R: Read + Seek> ReadBox<&mut R> for EsdsBox {
             current = reader.stream_position()?;
         }
 
-        if es_desc.is_none() {
+        let Some(es_desc) = es_desc else {
             return Err(Error::InvalidData("ESDescriptor not found"));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
         Ok(EsdsBox {
             version,
             flags,
-            es_desc: es_desc.unwrap(),
+            es_desc,
         })
     }
 }
@@ -259,7 +266,7 @@ fn read_desc<R: Read>(reader: &mut R) -> Result<(u8, u32)> {
     let mut size: u32 = 0;
     for _ in 0..4 {
         let b = reader.read_u8()?;
-        size = (size << 7) | (b & 0x7F) as u32;
+        size = (size << 7) | u32::from(b & 0x7F);
         if b & 0x80 == 0 {
             break;
         }
@@ -272,7 +279,7 @@ fn size_of_length(size: u32) -> u32 {
     match size {
         0x0..=0x7F => 1,
         0x80..=0x3FFF => 2,
-        0x4000..=0x1FFFFF => 3,
+        0x4000..=0x1F_FFFF => 3,
         _ => 4,
     }
 }
@@ -280,7 +287,7 @@ fn size_of_length(size: u32) -> u32 {
 fn write_desc<W: Write>(writer: &mut W, tag: u8, size: u32) -> Result<u64> {
     writer.write_u8(tag)?;
 
-    if size as u64 > u32::MAX as u64 {
+    if u64::from(size) > u64::from(u32::MAX) {
         return Err(Error::InvalidData("invalid descriptor length range"));
     }
 
@@ -294,7 +301,7 @@ fn write_desc<W: Write>(writer: &mut W, tag: u8, size: u32) -> Result<u64> {
         writer.write_u8(b)?;
     }
 
-    Ok(1 + nbytes as u64)
+    Ok(1 + u64::from(nbytes))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -341,7 +348,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for ESDescriptor {
         let mut sl_config = None;
 
         let mut current = reader.stream_position()?;
-        let end = start + size as u64;
+        let end = start + u64::from(size);
         while current < end {
             let (desc_tag, desc_size) = read_desc(reader)?;
             match desc_tag {
@@ -352,7 +359,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for ESDescriptor {
                     sl_config = Some(SLConfigDescriptor::read_desc(reader, desc_size)?);
                 }
                 _ => {
-                    skip_bytes(reader, desc_size as u64)?;
+                    skip_bytes(reader, u64::from(desc_size))?;
                 }
             }
             current = reader.stream_position()?;
@@ -434,7 +441,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for DecoderConfigDescriptor {
         let mut dec_specific = None;
 
         let mut current = reader.stream_position()?;
-        let end = start + size as u64;
+        let end = start + u64::from(size);
         while current < end {
             let (desc_tag, desc_size) = read_desc(reader)?;
             match desc_tag {
@@ -442,7 +449,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for DecoderConfigDescriptor {
                     dec_specific = Some(DecoderSpecificDescriptor::read_desc(reader, desc_size)?);
                 }
                 _ => {
-                    skip_bytes(reader, desc_size as u64)?;
+                    skip_bytes(reader, u64::from(desc_size))?;
                 }
             }
             current = reader.stream_position()?;

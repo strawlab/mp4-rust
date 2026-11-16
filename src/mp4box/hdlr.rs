@@ -2,7 +2,10 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FourCC, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result,
+    WriteBox, box_start, read_box_header_ext, skip_bytes, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct HdlrBox {
@@ -13,10 +16,12 @@ pub struct HdlrBox {
 }
 
 impl HdlrBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::HdlrBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + HEADER_EXT_SIZE + 20 + self.name.len() as u64 + 1
     }
@@ -32,7 +37,7 @@ impl Mp4Box for HdlrBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {

@@ -1,6 +1,9 @@
 use crate::Mp4Box;
 use crate::mp4box::vpcc::VpccBox;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BigEndian, BoxHeader, BoxType, Read, ReadBox, ReadBytesExt, Result, Seek, Vp9Config, Write,
+    WriteBox, WriteBytesExt, box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -32,6 +35,7 @@ impl Vp09Box {
     pub const DEFAULT_COMPRESSORNAME: [u8; 32] = [0; 32];
     pub const DEFAULT_DEPTH: u16 = 24;
 
+    #[must_use]
     pub fn new(config: &Vp9Config) -> Self {
         Vp09Box {
             version: 0,
@@ -75,7 +79,7 @@ impl Mp4Box for Vp09Box {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {

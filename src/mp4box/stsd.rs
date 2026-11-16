@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
 use crate::mp4box::vp09::Vp09Box;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start,
+    read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 use crate::mp4box::{avc1::Avc1Box, hev1::Hev1Box, mp4a::Mp4aBox, tx3g::Tx3gBox};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -28,10 +31,12 @@ pub struct StsdBox {
 }
 
 impl StsdBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::StsdBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if let Some(ref avc1) = self.avc1 {
@@ -59,7 +64,7 @@ impl Mp4Box for StsdBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {

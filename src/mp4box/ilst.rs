@@ -6,7 +6,10 @@ use byteorder::ByteOrder;
 use serde::Serialize;
 
 use crate::mp4box::data::DataBox;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BigEndian, BoxHeader, BoxType, DataType, Error, HEADER_SIZE, Metadata, MetadataKey, Mp4Box,
+    ReadBox, Result, Write, WriteBox, box_start, skip_box, skip_bytes_to,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct IlstBox {
@@ -14,10 +17,12 @@ pub struct IlstBox {
 }
 
 impl IlstBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::IlstBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         for item in self.items.values() {
@@ -37,7 +42,7 @@ impl Mp4Box for IlstBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -143,19 +148,17 @@ impl<R: Read + Seek> ReadBox<&mut R> for IlstItemBox {
             current = reader.stream_position()?;
         }
 
-        if data.is_none() {
+        let Some(data) = data else {
             return Err(Error::BoxNotFound(BoxType::DataBox));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
-        Ok(IlstItemBox {
-            data: data.unwrap(),
-        })
+        Ok(IlstItemBox { data })
     }
 }
 
-impl<'a> Metadata<'a> for IlstBox {
+impl Metadata<'_> for IlstBox {
     fn title(&self) -> Option<Cow<'_, str>> {
         self.items.get(&MetadataKey::Title).map(item_to_str)
     }

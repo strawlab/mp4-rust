@@ -2,7 +2,10 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
 use crate::meta::MetaBox;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start, skip_box,
+    skip_bytes_to,
+};
 use crate::mp4box::{edts::EdtsBox, mdia::MdiaBox, tkhd::TkhdBox};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -19,10 +22,12 @@ pub struct TrakBox {
 }
 
 impl TrakBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::TrakBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         size += self.tkhd.box_size();
@@ -44,7 +49,7 @@ impl Mp4Box for TrakBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -91,20 +96,20 @@ impl<R: Read + Seek> ReadBox<&mut R> for TrakBox {
             current = reader.stream_position()?;
         }
 
-        if tkhd.is_none() {
+        let Some(tkhd) = tkhd else {
             return Err(Error::BoxNotFound(BoxType::TkhdBox));
-        }
-        if mdia.is_none() {
+        };
+        let Some(mdia) = mdia else {
             return Err(Error::BoxNotFound(BoxType::MdiaBox));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
         Ok(TrakBox {
-            tkhd: tkhd.unwrap(),
+            tkhd,
             edts,
             meta,
-            mdia: mdia.unwrap(),
+            mdia,
         })
     }
 }

@@ -1,7 +1,10 @@
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start, skip_box,
+    skip_bytes_to,
+};
 use crate::mp4box::{hdlr::HdlrBox, mdhd::MdhdBox, minf::MinfBox};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -12,10 +15,12 @@ pub struct MdiaBox {
 }
 
 impl MdiaBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MdiaBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + self.mdhd.box_size() + self.hdlr.box_size() + self.minf.box_size()
     }
@@ -31,7 +36,7 @@ impl Mp4Box for MdiaBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -74,23 +79,19 @@ impl<R: Read + Seek> ReadBox<&mut R> for MdiaBox {
             current = reader.stream_position()?;
         }
 
-        if mdhd.is_none() {
+        let Some(mdhd) = mdhd else {
             return Err(Error::BoxNotFound(BoxType::MdhdBox));
-        }
-        if hdlr.is_none() {
+        };
+        let Some(hdlr) = hdlr else {
             return Err(Error::BoxNotFound(BoxType::HdlrBox));
-        }
-        if minf.is_none() {
+        };
+        let Some(minf) = minf else {
             return Err(Error::BoxNotFound(BoxType::MinfBox));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
-        Ok(MdiaBox {
-            mdhd: mdhd.unwrap(),
-            hdlr: hdlr.unwrap(),
-            minf: minf.unwrap(),
-        })
+        Ok(MdiaBox { mdhd, hdlr, minf })
     }
 }
 

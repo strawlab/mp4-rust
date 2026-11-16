@@ -15,7 +15,7 @@ fn main() {
     }
 
     if let Err(err) = dump(&args[1]) {
-        let _ = writeln!(io::stderr(), "{}", err);
+        let _ = writeln!(io::stderr(), "{err}");
     }
 }
 
@@ -24,7 +24,7 @@ fn dump<P: AsRef<Path>>(filename: &P) -> Result<()> {
     let boxes = get_boxes(f)?;
 
     // print out boxes
-    for b in boxes.iter() {
+    for b in &boxes {
         println!("[{}] size={} {}", b.name, b.size, b.summary);
     }
 
@@ -120,10 +120,10 @@ fn get_boxes(file: File) -> Result<Vec<Box>> {
     }
 
     // If fragmented, add moof boxes.
-    for moof in mp4.moofs.iter() {
+    for moof in &mp4.moofs {
         boxes.push(build_box(moof));
         boxes.push(build_box(&moof.mfhd));
-        for traf in moof.trafs.iter() {
+        for traf in &moof.trafs {
             boxes.push(build_box(traf));
             boxes.push(build_box(&traf.tfhd));
             if let Some(trun) = &traf.trun {
@@ -139,7 +139,7 @@ fn build_box<M: Mp4Box + std::fmt::Debug>(m: &M) -> Box {
     Box {
         name: m.box_type().to_string(),
         size: m.box_size(),
-        summary: m.summary().unwrap(),
+        summary: m.summary().unwrap_or_else(|e| format!("(no summary: {e})")),
         indent: 0,
     }
 }

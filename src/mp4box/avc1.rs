@@ -2,7 +2,10 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    AvcConfig, BoxHeader, BoxType, Error, FixedPointU16, HEADER_SIZE, Mp4Box, ReadBox, Result,
+    WriteBox, box_start, skip_bytes, skip_bytes_to, value_u32, write_zeros,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Avc1Box {
@@ -36,6 +39,7 @@ impl Default for Avc1Box {
 }
 
 impl Avc1Box {
+    #[must_use]
     pub fn new(config: &AvcConfig) -> Self {
         Avc1Box {
             data_reference_index: 1,
@@ -49,10 +53,12 @@ impl Avc1Box {
         }
     }
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::Avc1Box
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + 8 + 70 + self.avcc.box_size()
     }
@@ -68,7 +74,7 @@ impl Mp4Box for Avc1Box {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -124,9 +130,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for Avc1Box {
                     depth,
                     avcc,
                 });
-            } else {
-                skip_bytes_to(reader, current + s)?;
             }
+            skip_bytes_to(reader, current + s)?;
         }
     }
 }
@@ -197,7 +202,7 @@ pub struct AvcCHighProfileExt {
 impl AvcCHighProfileExt {
     fn size(&self) -> u64 {
         let mut size = 4;
-        for sps_ext in self.sequence_parameter_set_exts.iter() {
+        for sps_ext in &self.sequence_parameter_set_exts {
             size += sps_ext.size() as u64;
         }
         size
@@ -215,6 +220,7 @@ impl AvcCBox {
     ///
     /// For profiles which need it, the [`AvcCHighProfileExt`] is filled from
     /// the SPS. If the SPS cannot be parsed, it is left out.
+    #[must_use]
     pub fn new(sps: &[u8], pps: &[u8]) -> Self {
         let high_profile_ext = if has_high_profile_ext(sps[1]) {
             parse_sps_format(sps).map(|format| AvcCHighProfileExt {
@@ -336,7 +342,7 @@ impl<'a> BitReader<'a> {
         for _ in 0..leading_zeros {
             value = (value << 1) | u64::from(self.read_bit()?);
         }
-        std::convert::TryFrom::try_from(value - 1).ok()
+        TryFrom::try_from(value - 1).ok()
     }
 }
 
@@ -347,10 +353,10 @@ impl Mp4Box for AvcCBox {
 
     fn box_size(&self) -> u64 {
         let mut size = HEADER_SIZE + 7;
-        for sps in self.sequence_parameter_sets.iter() {
+        for sps in &self.sequence_parameter_sets {
             size += sps.size() as u64;
         }
-        for pps in self.picture_parameter_sets.iter() {
+        for pps in &self.picture_parameter_sets {
             size += pps.size() as u64;
         }
         if let Some(ext) = &self.high_profile_ext {
@@ -360,7 +366,7 @@ impl Mp4Box for AvcCBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -440,11 +446,11 @@ impl<W: Write> WriteBox<&mut W> for AvcCBox {
         writer.write_u8(self.avc_level_indication)?;
         writer.write_u8((self.length_size_minus_one & 0x3) | 0xFC)?;
         writer.write_u8(self.sequence_parameter_sets.len() as u8 | 0xE0)?;
-        for sps in self.sequence_parameter_sets.iter() {
+        for sps in &self.sequence_parameter_sets {
             sps.write(writer)?;
         }
         writer.write_u8(self.picture_parameter_sets.len() as u8)?;
-        for pps in self.picture_parameter_sets.iter() {
+        for pps in &self.picture_parameter_sets {
             pps.write(writer)?;
         }
         if let Some(ext) = &self.high_profile_ext {
@@ -452,7 +458,7 @@ impl<W: Write> WriteBox<&mut W> for AvcCBox {
             writer.write_u8(ext.bit_depth_luma_minus8 | 0xF8)?;
             writer.write_u8(ext.bit_depth_chroma_minus8 | 0xF8)?;
             writer.write_u8(ext.sequence_parameter_set_exts.len() as u8)?;
-            for sps_ext in ext.sequence_parameter_set_exts.iter() {
+            for sps_ext in &ext.sequence_parameter_set_exts {
                 sps_ext.write(writer)?;
             }
         }
@@ -549,11 +555,11 @@ mod tests {
         0x67, 0x64, 0x00, 0x0D, 0xAC, 0xD9, 0x41, 0x41, 0xFA, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10,
         0x00, 0x00, 0x03, 0x03, 0x20, 0xF1, 0x42, 0x99, 0x60,
     ];
-    /// High 4:4:4 Predictive: ue(0) id, ue(3) chroma_format_idc,
-    /// separate_colour_plane_flag 0, ue(0), ue(0).
+    /// High 4:4:4 Predictive: ue(0) id, ue(3) `chroma_format_idc`,
+    /// `separate_colour_plane_flag` 0, ue(0), ue(0).
     const SPS_444: [u8; 6] = [0x67, 244, 0x00, 0x1F, 0b1001_0001, 0b1000_0000];
     /// High 10 Intra-style monochrome 12 bit: ue(0) id, ue(0)
-    /// chroma_format_idc, ue(4), ue(4).
+    /// `chroma_format_idc`, ue(4), ue(4).
     const SPS_MONO12: [u8; 6] = [0x67, 110, 0x00, 0x1F, 0b1100_1010, 0b0101_0000];
     /// Baseline: no format fields, and no avcC extension.
     const SPS_BASELINE: [u8; 5] = [0x67, 66, 0xC0, 0x1E, 0b1000_0000];

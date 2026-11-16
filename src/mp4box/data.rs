@@ -5,7 +5,10 @@ use std::{
 
 use serde::Serialize;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BigEndian, BoxHeader, BoxType, DataType, HEADER_SIZE, Mp4Box, ReadBox, ReadBytesExt, Result,
+    Write, WriteBox, WriteBytesExt, box_start,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DataBox {
@@ -14,10 +17,12 @@ pub struct DataBox {
 }
 
 impl DataBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::DataBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         size += 4; // data_type
@@ -37,7 +42,7 @@ impl Mp4Box for DataBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {

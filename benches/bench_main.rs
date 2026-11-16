@@ -4,8 +4,8 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use std::fs::File;
 
 fn read_mp4(filename: &str) -> u64 {
-    let f = File::open(filename).unwrap();
-    let m = mp4::read_mp4(f).unwrap();
+    let f = File::open(filename).expect("open the sample file");
+    let m = mp4::read_mp4(f).expect("read the sample file");
 
     m.size()
 }

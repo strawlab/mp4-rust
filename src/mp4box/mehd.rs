@@ -2,7 +2,10 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct MehdBox {
@@ -12,10 +15,12 @@ pub struct MehdBox {
 }
 
 impl MehdBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MehdBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
 
@@ -38,7 +43,7 @@ impl Mp4Box for MehdBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -56,7 +61,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for MehdBox {
         let fragment_duration = if version == 1 {
             reader.read_u64::<BigEndian>()?
         } else if version == 0 {
-            reader.read_u32::<BigEndian>()? as u64
+            u64::from(reader.read_u32::<BigEndian>()?)
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
         };
@@ -120,7 +125,7 @@ mod tests {
         let src_box = MehdBox {
             version: 0,
             flags: 0,
-            fragment_duration: 30439936,
+            fragment_duration: 30_439_936,
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();

@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::char::{REPLACEMENT_CHARACTER, decode_utf16};
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MdhdBox {
@@ -17,10 +20,12 @@ pub struct MdhdBox {
 }
 
 impl MdhdBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MdhdBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
 
@@ -58,7 +63,7 @@ impl Mp4Box for MdhdBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -85,10 +90,10 @@ impl<R: Read + Seek> ReadBox<&mut R> for MdhdBox {
             )
         } else if version == 0 {
             (
-                reader.read_u32::<BigEndian>()? as u64,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
+                u64::from(reader.read_u32::<BigEndian>()?),
                 reader.read_u32::<BigEndian>()?,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
             )
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
@@ -148,7 +153,7 @@ fn language_string(language: u16) -> String {
 
     // Decode utf-16 encoded bytes into a string.
 
-    decode_utf16(lang.iter().cloned())
+    decode_utf16(lang.iter().copied())
         .map(|r| r.unwrap_or(REPLACEMENT_CHARACTER))
         .collect::<String>()
 }
@@ -188,7 +193,7 @@ mod tests {
             creation_time: 100,
             modification_time: 200,
             timescale: 48000,
-            duration: 30439936,
+            duration: 30_439_936,
             language: String::from("und"),
         };
         let mut buf = Vec::new();
@@ -212,7 +217,7 @@ mod tests {
             creation_time: 100,
             modification_time: 200,
             timescale: 48000,
-            duration: 30439936,
+            duration: 30_439_936,
             language: String::from("eng"),
         };
         let mut buf = Vec::new();

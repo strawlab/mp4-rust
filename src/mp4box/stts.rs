@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct SttsBox {
@@ -15,10 +18,12 @@ pub struct SttsBox {
 }
 
 impl SttsBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::SttsBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + HEADER_EXT_SIZE + 4 + (8 * self.entries.len() as u64)
     }
@@ -40,7 +45,7 @@ impl Mp4Box for SttsBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -96,7 +101,7 @@ impl<W: Write> WriteBox<&mut W> for SttsBox {
         write_box_header_ext(writer, self.version, self.flags)?;
 
         writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
-        for entry in self.entries.iter() {
+        for entry in &self.entries {
             writer.write_u32::<BigEndian>(entry.sample_count)?;
             writer.write_u32::<BigEndian>(entry.sample_delta)?;
         }

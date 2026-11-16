@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Co64Box, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result,
+    WriteBox, box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct StcoBox {
@@ -15,10 +18,12 @@ pub struct StcoBox {
 }
 
 impl StcoBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::StcoBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + HEADER_EXT_SIZE + 4 + (4 * self.entries.len() as u64)
     }
@@ -34,7 +39,7 @@ impl Mp4Box for StcoBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -87,7 +92,7 @@ impl<W: Write> WriteBox<&mut W> for StcoBox {
         write_box_header_ext(writer, self.version, self.flags)?;
 
         writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
-        for chunk_offset in self.entries.iter() {
+        for chunk_offset in &self.entries {
             writer.write_u32::<BigEndian>(*chunk_offset)?;
         }
 
@@ -95,10 +100,10 @@ impl<W: Write> WriteBox<&mut W> for StcoBox {
     }
 }
 
-impl std::convert::TryFrom<&co64::Co64Box> for StcoBox {
+impl TryFrom<&Co64Box> for StcoBox {
     type Error = std::num::TryFromIntError;
 
-    fn try_from(co64: &co64::Co64Box) -> std::result::Result<Self, Self::Error> {
+    fn try_from(co64: &Co64Box) -> std::result::Result<Self, Self::Error> {
         let entries = co64
             .entries
             .iter()

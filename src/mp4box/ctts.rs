@@ -4,7 +4,10 @@ use std::convert::TryFrom;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct CttsBox {
@@ -19,10 +22,12 @@ pub struct CttsBox {
 }
 
 impl CttsBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::CttsBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + HEADER_EXT_SIZE + 4 + (8 * self.entries.len() as u64)
     }
@@ -33,11 +38,7 @@ impl CttsBox {
     /// than trusting a stored value that may predate a negative entry being
     /// added.
     fn computed_version(&self) -> u8 {
-        if self.entries.iter().any(|entry| entry.sample_offset < 0) {
-            1
-        } else {
-            0
-        }
+        u8::from(self.entries.iter().any(|entry| entry.sample_offset < 0))
     }
 }
 
@@ -57,7 +58,7 @@ impl Mp4Box for CttsBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -128,7 +129,7 @@ impl<W: Write> WriteBox<&mut W> for CttsBox {
         write_box_header_ext(writer, self.computed_version(), self.flags)?;
 
         writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
-        for entry in self.entries.iter() {
+        for entry in &self.entries {
             writer.write_u32::<BigEndian>(entry.sample_count)?;
             writer.write_i32::<BigEndian>(entry.sample_offset)?;
         }

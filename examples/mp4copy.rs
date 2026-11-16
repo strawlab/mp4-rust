@@ -18,7 +18,7 @@ fn main() {
     }
 
     if let Err(err) = copy(&args[1], &args[2]) {
-        let _ = writeln!(io::stderr(), "{}", err);
+        let _ = writeln!(io::stderr(), "{err}");
     }
 }
 
@@ -81,8 +81,9 @@ fn copy<P: AsRef<Path>>(src_filename: &P, dst_filename: &P) -> Result<()> {
         let sample_count = mp4_reader.sample_count(track_id)?;
         for sample_idx in 0..sample_count {
             let sample_id = sample_idx + 1;
-            let sample = mp4_reader.read_sample(track_id, sample_id)?.unwrap();
-            mp4_writer.write_sample(track_id, &sample)?;
+            if let Some(sample) = mp4_reader.read_sample(track_id, sample_id)? {
+                mp4_writer.write_sample(track_id, &sample)?;
+            }
             // println!("copy {}:({})", sample_id, sample);
         }
     }

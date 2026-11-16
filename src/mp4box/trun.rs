@@ -3,7 +3,10 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct TrunBox {
@@ -31,10 +34,12 @@ impl TrunBox {
     pub const FLAG_SAMPLE_FLAGS: u32 = 0x400;
     pub const FLAG_SAMPLE_CTS: u32 = 0x800;
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::TrunBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut sum = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if TrunBox::FLAG_DATA_OFFSET & self.flags > 0 {
@@ -44,16 +49,16 @@ impl TrunBox {
             sum += 4;
         }
         if TrunBox::FLAG_SAMPLE_DURATION & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         if TrunBox::FLAG_SAMPLE_SIZE & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         if TrunBox::FLAG_SAMPLE_FLAGS & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         if TrunBox::FLAG_SAMPLE_CTS & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         sum
     }
@@ -69,7 +74,7 @@ impl Mp4Box for TrunBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {

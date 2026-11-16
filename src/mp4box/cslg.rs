@@ -3,13 +3,16 @@ use serde::Serialize;
 use std::convert::TryFrom;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
-/// CompositionToDecodeBox ('cslg'), ISO/IEC 14496-12 §8.6.1.4.
+/// `CompositionToDecodeBox` ('cslg'), ISO/IEC 14496-12 §8.6.1.4.
 ///
 /// Relates a track's composition and decode timelines; present (per
-/// ISO/IEC 14496-12:2012/Amd.3:2015) when the track's CompositionOffsetBox
-/// ('ctts') uses negative sample_offset values. All five fields are
+/// ISO/IEC 14496-12:2012/Amd.3:2015) when the track's `CompositionOffsetBox`
+/// ('ctts') uses negative `sample_offset` values. All five fields are
 /// signed int(32) in version 0 and signed int(64) in version 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct CslgBox {
@@ -23,10 +26,12 @@ pub struct CslgBox {
 }
 
 impl CslgBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::CslgBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let field_size = if self.version == 1 { 8 } else { 4 };
         HEADER_SIZE + HEADER_EXT_SIZE + 5 * field_size
@@ -43,7 +48,7 @@ impl Mp4Box for CslgBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -81,11 +86,11 @@ impl<R: Read + Seek> ReadBox<&mut R> for CslgBox {
             )
         } else if version == 0 {
             (
-                reader.read_i32::<BigEndian>()? as i64,
-                reader.read_i32::<BigEndian>()? as i64,
-                reader.read_i32::<BigEndian>()? as i64,
-                reader.read_i32::<BigEndian>()? as i64,
-                reader.read_i32::<BigEndian>()? as i64,
+                i64::from(reader.read_i32::<BigEndian>()?),
+                i64::from(reader.read_i32::<BigEndian>()?),
+                i64::from(reader.read_i32::<BigEndian>()?),
+                i64::from(reader.read_i32::<BigEndian>()?),
+                i64::from(reader.read_i32::<BigEndian>()?),
             )
         } else {
             return Err(Error::InvalidData("cslg version must be 0 or 1"));
