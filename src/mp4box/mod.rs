@@ -1,13 +1,13 @@
 //! All ISO-MP4 boxes (atoms) and operations.
 //!
-//! * [ISO/IEC 14496-12](https://en.wikipedia.org/wiki/MPEG-4_Part_14) - ISO Base Media File Format (QuickTime, MPEG-4, etc)
+//! * [ISO/IEC 14496-12](https://en.wikipedia.org/wiki/MPEG-4_Part_14) - ISO Base Media File Format (`QuickTime`, MPEG-4, etc)
 //! * [ISO/IEC 14496-14](https://en.wikipedia.org/wiki/MPEG-4_Part_14) - MP4 file format
 //! * ISO/IEC 14496-17 - Streaming text format
 //! * [ISO 23009-1](https://www.iso.org/standard/79329.html) -Dynamic adaptive streaming over HTTP (DASH)
 //!
-//! http://developer.apple.com/documentation/QuickTime/QTFF/index.html
-//! http://www.adobe.com/devnet/video/articles/mp4_movie_atom.html
-//! http://mp4ra.org/#/atoms
+//! <http://developer.apple.com/documentation/QuickTime/QTFF/index.html>
+//! <http://www.adobe.com/devnet/video/articles/mp4_movie_atom.html>
+//! <http://mp4ra.org/#/atoms>
 //!
 //! Supported Atoms:
 //! ftyp
@@ -57,10 +57,12 @@
 //!
 
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
-use std::convert::TryInto;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-use crate::*;
+use crate::{
+    AacConfig, AvcConfig, DataType, Error, FixedPointI8, FixedPointU8, FixedPointU16, FourCC,
+    HevcConfig, Metadata, MetadataKey, Result, Vp9Config,
+};
 
 pub(crate) mod avc1;
 pub(crate) mod co64;
@@ -106,6 +108,8 @@ pub(crate) mod udta;
 pub(crate) mod vmhd;
 pub(crate) mod vp09;
 pub(crate) mod vpcc;
+
+use crate::num::narrow;
 
 pub use avc1::{Avc1Box, AvcCBox, AvcCHighProfileExt, NalUnit};
 pub use co64::Co64Box;
@@ -157,17 +161,25 @@ pub const HEADER_SIZE: u64 = 8;
 pub const HEADER_EXT_SIZE: u64 = 4;
 
 macro_rules! boxtype {
-    ($( $name:ident => $value:expr ),*) => {
+    ($( $name:ident => $fourcc:expr ),*) => {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum BoxType {
             $( $name, )*
             UnknownBox(u32),
         }
 
+        /// The box types as `u32`, for matching.
+        mod fourcc {
+            $(
+                #[expect(non_upper_case_globals, reason = "named as the BoxType variant")]
+                pub(super) const $name: u32 = u32::from_be_bytes(*$fourcc);
+            )*
+        }
+
         impl From<u32> for BoxType {
             fn from(t: u32) -> BoxType {
                 match t {
-                    $( $value => BoxType::$name, )*
+                    $( fourcc::$name => BoxType::$name, )*
                     _ => BoxType::UnknownBox(t),
                 }
             }
@@ -176,7 +188,7 @@ macro_rules! boxtype {
         impl From<BoxType> for u32 {
             fn from(b: BoxType) -> u32 {
                 match b {
-                    $( BoxType::$name => $value, )*
+                    $( BoxType::$name => fourcc::$name, )*
                     BoxType::UnknownBox(t) => t,
                 }
             }
@@ -185,63 +197,63 @@ macro_rules! boxtype {
 }
 
 boxtype! {
-    FtypBox => 0x66747970,
-    MvhdBox => 0x6d766864,
-    MfhdBox => 0x6d666864,
-    FreeBox => 0x66726565,
-    MdatBox => 0x6d646174,
-    MoovBox => 0x6d6f6f76,
-    MvexBox => 0x6d766578,
-    MehdBox => 0x6d656864,
-    TrexBox => 0x74726578,
-    EmsgBox => 0x656d7367,
-    MoofBox => 0x6d6f6f66,
-    TkhdBox => 0x746b6864,
-    TfhdBox => 0x74666864,
-    TfdtBox => 0x74666474,
-    EdtsBox => 0x65647473,
-    MdiaBox => 0x6d646961,
-    ElstBox => 0x656c7374,
-    MdhdBox => 0x6d646864,
-    HdlrBox => 0x68646c72,
-    MinfBox => 0x6d696e66,
-    VmhdBox => 0x766d6864,
-    StblBox => 0x7374626c,
-    StsdBox => 0x73747364,
-    SttsBox => 0x73747473,
-    CttsBox => 0x63747473,
-    CslgBox => 0x63736c67,
-    StssBox => 0x73747373,
-    StscBox => 0x73747363,
-    StszBox => 0x7374737A,
-    StcoBox => 0x7374636F,
-    Co64Box => 0x636F3634,
-    TrakBox => 0x7472616b,
-    TrafBox => 0x74726166,
-    TrunBox => 0x7472756E,
-    UdtaBox => 0x75647461,
-    MetaBox => 0x6d657461,
-    DinfBox => 0x64696e66,
-    DrefBox => 0x64726566,
-    UrlBox  => 0x75726C20,
-    SmhdBox => 0x736d6864,
-    Avc1Box => 0x61766331,
-    AvcCBox => 0x61766343,
-    Hev1Box => 0x68657631,
-    HvcCBox => 0x68766343,
-    Mp4aBox => 0x6d703461,
-    EsdsBox => 0x65736473,
-    Tx3gBox => 0x74783367,
-    VpccBox => 0x76706343,
-    Vp09Box => 0x76703039,
-    DataBox => 0x64617461,
-    IlstBox => 0x696c7374,
-    NameBox => 0xa96e616d,
-    DayBox => 0xa9646179,
-    CovrBox => 0x636f7672,
-    DescBox => 0x64657363,
-    WideBox => 0x77696465,
-    WaveBox => 0x77617665
+    FtypBox => b"ftyp",
+    MvhdBox => b"mvhd",
+    MfhdBox => b"mfhd",
+    FreeBox => b"free",
+    MdatBox => b"mdat",
+    MoovBox => b"moov",
+    MvexBox => b"mvex",
+    MehdBox => b"mehd",
+    TrexBox => b"trex",
+    EmsgBox => b"emsg",
+    MoofBox => b"moof",
+    TkhdBox => b"tkhd",
+    TfhdBox => b"tfhd",
+    TfdtBox => b"tfdt",
+    EdtsBox => b"edts",
+    MdiaBox => b"mdia",
+    ElstBox => b"elst",
+    MdhdBox => b"mdhd",
+    HdlrBox => b"hdlr",
+    MinfBox => b"minf",
+    VmhdBox => b"vmhd",
+    StblBox => b"stbl",
+    StsdBox => b"stsd",
+    SttsBox => b"stts",
+    CttsBox => b"ctts",
+    CslgBox => b"cslg",
+    StssBox => b"stss",
+    StscBox => b"stsc",
+    StszBox => b"stsz",
+    StcoBox => b"stco",
+    Co64Box => b"co64",
+    TrakBox => b"trak",
+    TrafBox => b"traf",
+    TrunBox => b"trun",
+    UdtaBox => b"udta",
+    MetaBox => b"meta",
+    DinfBox => b"dinf",
+    DrefBox => b"dref",
+    UrlBox  => b"url ",
+    SmhdBox => b"smhd",
+    Avc1Box => b"avc1",
+    AvcCBox => b"avcC",
+    Hev1Box => b"hev1",
+    HvcCBox => b"hvcC",
+    Mp4aBox => b"mp4a",
+    EsdsBox => b"esds",
+    Tx3gBox => b"tx3g",
+    VpccBox => b"vpcC",
+    Vp09Box => b"vp09",
+    DataBox => b"data",
+    IlstBox => b"ilst",
+    NameBox => b"\xa9nam",
+    DayBox => b"\xa9day",
+    CovrBox => b"covr",
+    DescBox => b"desc",
+    WideBox => b"wide",
+    WaveBox => b"wave"
 }
 
 pub trait Mp4Box: Sized {
@@ -266,6 +278,7 @@ pub struct BoxHeader {
 }
 
 impl BoxHeader {
+    #[must_use]
     pub fn new(name: BoxType, size: u64) -> Self {
         Self { name, size }
     }
@@ -275,14 +288,9 @@ impl BoxHeader {
         // Create and read to buf.
         let mut buf = [0u8; 8]; // 8 bytes for box header.
         reader.read_exact(&mut buf)?;
-
-        // Get size.
-        let s = buf[0..4].try_into().unwrap();
-        let size = u32::from_be_bytes(s);
-
-        // Get box type string.
-        let t = buf[4..8].try_into().unwrap();
-        let typ = u32::from_be_bytes(t);
+        let [s0, s1, s2, s3, t0, t1, t2, t3] = buf;
+        let size = u32::from_be_bytes([s0, s1, s2, s3]);
+        let typ = u32::from_be_bytes([t0, t1, t2, t3]);
 
         // Get largesize if size is 1
         if size == 1 {
@@ -304,19 +312,45 @@ impl BoxHeader {
         } else {
             Ok(BoxHeader {
                 name: BoxType::from(typ),
-                size: size as u64,
+                size: u64::from(size),
             })
         }
     }
 
+    /// Read the header of a box which must lie within a parent box ending at
+    /// file position `parent_end` (for a box at the top level, the end of the
+    /// file).
+    ///
+    /// Besides what [`BoxHeader::read`] checks, this rejects a box smaller
+    /// than its header, which would make a reader seek backwards (and so loop
+    /// forever), and a box extending beyond its parent.
+    pub(crate) fn read_within<R: Read + Seek>(reader: &mut R, parent_end: u64) -> Result<Self> {
+        let header = Self::read(reader)?;
+        header.check_within(reader, parent_end)?;
+        Ok(header)
+    }
+
+    /// The checks of [`BoxHeader::read_within`], for a header just read from
+    /// `reader`.
+    pub(crate) fn check_within<S: Seek>(&self, reader: &mut S, parent_end: u64) -> Result<()> {
+        if self.size < HEADER_SIZE {
+            return Err(Error::InvalidData("box size smaller than its header"));
+        }
+        let end = box_start(reader)?.checked_add(self.size);
+        if end.is_none_or(|end| end > parent_end) {
+            return Err(Error::InvalidData("box extends beyond its parent"));
+        }
+        Ok(())
+    }
+
     pub fn write<W: Write>(&self, writer: &mut W) -> Result<u64> {
-        if self.size > u32::MAX as u64 {
+        if self.size > u64::from(u32::MAX) {
             writer.write_u32::<BigEndian>(1)?;
             writer.write_u32::<BigEndian>(self.name.into())?;
             writer.write_u64::<BigEndian>(self.size)?;
             Ok(16)
         } else {
-            writer.write_u32::<BigEndian>(self.size as u32)?;
+            writer.write_u32::<BigEndian>(narrow(self.size, "box size")?)?;
             writer.write_u32::<BigEndian>(self.name.into())?;
             Ok(8)
         }
@@ -336,11 +370,15 @@ pub fn write_box_header_ext<W: Write>(w: &mut W, v: u8, f: u32) -> Result<u64> {
 }
 
 pub fn box_start<R: Seek>(seeker: &mut R) -> Result<u64> {
-    Ok(seeker.stream_position()? - HEADER_SIZE)
+    seeker
+        .stream_position()?
+        .checked_sub(HEADER_SIZE)
+        .ok_or(Error::InvalidData("box starts before the stream"))
 }
 
 pub fn skip_bytes<S: Seek>(seeker: &mut S, size: u64) -> Result<()> {
-    seeker.seek(SeekFrom::Current(size as i64))?;
+    let offset = i64::try_from(size).map_err(|_| Error::InvalidData("skip too large"))?;
+    seeker.seek(SeekFrom::Current(offset))?;
     Ok(())
 }
 
@@ -366,7 +404,11 @@ mod value_u32 {
     use crate::types::FixedPointU16;
     use serde::{self, Serializer};
 
-    pub fn serialize<S>(fixed: &FixedPointU16, serializer: S) -> Result<S::Ok, S::Error>
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's serialize_with passes a reference"
+    )]
+    pub(super) fn serialize<S>(fixed: &FixedPointU16, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
@@ -378,7 +420,11 @@ mod value_i16 {
     use crate::types::FixedPointI8;
     use serde::{self, Serializer};
 
-    pub fn serialize<S>(fixed: &FixedPointI8, serializer: S) -> Result<S::Ok, S::Error>
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's serialize_with passes a reference"
+    )]
+    pub(super) fn serialize<S>(fixed: &FixedPointI8, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
@@ -390,7 +436,11 @@ mod value_u8 {
     use crate::types::FixedPointU8;
     use serde::{self, Serializer};
 
-    pub fn serialize<S>(fixed: &FixedPointU8, serializer: S) -> Result<S::Ok, S::Error>
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's serialize_with passes a reference"
+    )]
+    pub(super) fn serialize<S>(fixed: &FixedPointU8, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
@@ -403,8 +453,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_box_type_fourcc() {
+        assert_eq!(BoxType::from(0x6674_7970), BoxType::FtypBox);
+        assert_eq!(u32::from(BoxType::UrlBox), 0x7572_6c20);
+        assert_eq!(u32::from(BoxType::NameBox), 0xa96e_616d);
+        assert_eq!(BoxType::from(0x1234_5678), BoxType::UnknownBox(0x1234_5678));
+        assert_eq!(BoxType::FtypBox.to_string(), "ftyp");
+    }
+
+    #[test]
     fn test_fourcc() {
-        let ftyp_fcc = 0x66747970;
+        let ftyp_fcc = 0x6674_7970;
         let ftyp_value = FourCC::from(ftyp_fcc);
         assert_eq!(&ftyp_value.value[..], b"ftyp");
         let ftyp_fcc2: u32 = ftyp_value.into();

@@ -3,7 +3,11 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
+use crate::num::{narrow, to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct StssBox {
@@ -15,12 +19,14 @@ pub struct StssBox {
 }
 
 impl StssBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::StssBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
-        HEADER_SIZE + HEADER_EXT_SIZE + 4 + (4 * self.entries.len() as u64)
+        HEADER_SIZE + HEADER_EXT_SIZE + 4 + (4 * usize_to_u64(self.entries.len()))
     }
 }
 
@@ -34,7 +40,7 @@ impl Mp4Box for StssBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -56,14 +62,14 @@ impl<R: Read + Seek> ReadBox<&mut R> for StssBox {
         if u64::from(entry_count)
             > size
                 .saturating_sub(header_size)
-                .saturating_sub(other_size as u64)
-                / entry_size as u64
+                .saturating_sub(usize_to_u64(other_size))
+                / usize_to_u64(entry_size)
         {
             return Err(Error::InvalidData(
                 "stss entry_count indicates more entries than could fit in the box",
             ));
         }
-        let mut entries = Vec::with_capacity(entry_count as usize);
+        let mut entries = Vec::with_capacity(to_usize(entry_count));
         for _i in 0..entry_count {
             let sample_number = reader.read_u32::<BigEndian>()?;
             entries.push(sample_number);
@@ -86,8 +92,11 @@ impl<W: Write> WriteBox<&mut W> for StssBox {
 
         write_box_header_ext(writer, self.version, self.flags)?;
 
-        writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
-        for sample_number in self.entries.iter() {
+        writer.write_u32::<BigEndian>(narrow(
+            self.entries.len(),
+            "too many entries for a u32 count",
+        )?)?;
+        for sample_number in &self.entries {
             writer.write_u32::<BigEndian>(*sample_number)?;
         }
 
@@ -110,7 +119,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

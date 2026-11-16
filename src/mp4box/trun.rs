@@ -3,7 +3,11 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
+use crate::num::{to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct TrunBox {
@@ -31,10 +35,12 @@ impl TrunBox {
     pub const FLAG_SAMPLE_FLAGS: u32 = 0x400;
     pub const FLAG_SAMPLE_CTS: u32 = 0x800;
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::TrunBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut sum = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if TrunBox::FLAG_DATA_OFFSET & self.flags > 0 {
@@ -44,16 +50,16 @@ impl TrunBox {
             sum += 4;
         }
         if TrunBox::FLAG_SAMPLE_DURATION & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         if TrunBox::FLAG_SAMPLE_SIZE & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         if TrunBox::FLAG_SAMPLE_FLAGS & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         if TrunBox::FLAG_SAMPLE_CTS & self.flags > 0 {
-            sum += 4 * self.sample_count as u64;
+            sum += 4 * u64::from(self.sample_count);
         }
         sum
     }
@@ -69,7 +75,7 @@ impl Mp4Box for TrunBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -111,26 +117,26 @@ impl<R: Read + Seek> ReadBox<&mut R> for TrunBox {
         let mut sample_sizes = Vec::new();
         let mut sample_flags = Vec::new();
         let mut sample_cts = Vec::new();
-        if u64::from(sample_count) * sample_size as u64
+        if u64::from(sample_count) * usize_to_u64(sample_size)
             > size
                 .saturating_sub(header_size)
-                .saturating_sub(other_size as u64)
+                .saturating_sub(usize_to_u64(other_size))
         {
             return Err(Error::InvalidData(
                 "trun sample_count indicates more values than could fit in the box",
             ));
         }
         if TrunBox::FLAG_SAMPLE_DURATION & flags > 0 {
-            sample_durations.reserve(sample_count as usize);
+            sample_durations.reserve(to_usize(sample_count));
         }
         if TrunBox::FLAG_SAMPLE_SIZE & flags > 0 {
-            sample_sizes.reserve(sample_count as usize);
+            sample_sizes.reserve(to_usize(sample_count));
         }
         if TrunBox::FLAG_SAMPLE_FLAGS & flags > 0 {
-            sample_flags.reserve(sample_count as usize);
+            sample_flags.reserve(to_usize(sample_count));
         }
         if TrunBox::FLAG_SAMPLE_CTS & flags > 0 {
-            sample_cts.reserve(sample_count as usize);
+            sample_cts.reserve(to_usize(sample_count));
         }
 
         for _ in 0..sample_count {
@@ -185,10 +191,10 @@ impl<W: Write> WriteBox<&mut W> for TrunBox {
         if let Some(v) = self.first_sample_flags {
             writer.write_u32::<BigEndian>(v)?;
         }
-        if self.sample_count != self.sample_sizes.len() as u32 {
+        if u64::from(self.sample_count) != usize_to_u64(self.sample_sizes.len()) {
             return Err(Error::InvalidData("sample count out of sync"));
         }
-        for i in 0..self.sample_count as usize {
+        for i in 0..to_usize(self.sample_count) {
             if TrunBox::FLAG_SAMPLE_DURATION & self.flags > 0 {
                 writer.write_u32::<BigEndian>(self.sample_durations[i])?;
             }
@@ -228,7 +234,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -257,7 +263,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

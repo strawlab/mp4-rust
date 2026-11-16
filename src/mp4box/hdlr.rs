@@ -2,7 +2,12 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FourCC, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result,
+    WriteBox, box_start, read_box_header_ext, skip_bytes, skip_bytes_to, write_box_header_ext,
+};
+use crate::num::narrow;
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct HdlrBox {
@@ -13,12 +18,14 @@ pub struct HdlrBox {
 }
 
 impl HdlrBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::HdlrBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
-        HEADER_SIZE + HEADER_EXT_SIZE + 20 + self.name.len() as u64 + 1
+        HEADER_SIZE + HEADER_EXT_SIZE + 20 + usize_to_u64(self.name.len()) + 1
     }
 }
 
@@ -32,7 +39,7 @@ impl Mp4Box for HdlrBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -56,7 +63,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for HdlrBox {
             .checked_sub(HEADER_SIZE + HEADER_EXT_SIZE + 20)
             .ok_or(Error::InvalidData("hdlr size too small"))?;
 
-        let mut buf = vec![0u8; buf_size as usize];
+        let mut buf = vec![0u8; narrow(buf_size, "hdlr box too large")?];
         reader.read_exact(&mut buf)?;
         if let Some(end) = buf.iter().position(|&b| b == b'\0') {
             buf.truncate(end);
@@ -112,7 +119,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -133,7 +140,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -160,7 +167,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

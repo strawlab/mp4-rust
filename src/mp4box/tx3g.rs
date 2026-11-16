@@ -2,7 +2,9 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start, skip_bytes_to,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Tx3gBox {
@@ -43,10 +45,12 @@ impl Default for Tx3gBox {
 }
 
 impl Tx3gBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::Tx3gBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + 6 + 32
     }
@@ -62,14 +66,20 @@ impl Mp4Box for Tx3gBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
-        let s = format!("data_reference_index={} horizontal_justification={} vertical_justification={} rgba={}{}{}{}",
-            self.data_reference_index, self.horizontal_justification,
-            self.vertical_justification, self.bg_color_rgba.red,
-            self.bg_color_rgba.green, self.bg_color_rgba.blue, self.bg_color_rgba.alpha);
+        let s = format!(
+            "data_reference_index={} horizontal_justification={} vertical_justification={} rgba={}{}{}{}",
+            self.data_reference_index,
+            self.horizontal_justification,
+            self.vertical_justification,
+            self.bg_color_rgba.red,
+            self.bg_color_rgba.green,
+            self.bg_color_rgba.blue,
+            self.bg_color_rgba.alpha
+        );
         Ok(s)
     }
 }
@@ -141,12 +151,10 @@ impl<W: Write> WriteBox<&mut W> for Tx3gBox {
         writer.write_u8(self.bg_color_rgba.green)?;
         writer.write_u8(self.bg_color_rgba.blue)?;
         writer.write_u8(self.bg_color_rgba.alpha)?;
-        for n in 0..4 {
-            writer.write_i16::<BigEndian>(self.box_record[n])?;
+        for value in self.box_record {
+            writer.write_i16::<BigEndian>(value)?;
         }
-        for n in 0..12 {
-            writer.write_u8(self.style_record[n])?;
-        }
+        writer.write_all(&self.style_record)?;
 
         Ok(size)
     }
@@ -176,7 +184,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

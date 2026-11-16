@@ -2,7 +2,11 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FixedPointU16, HEADER_SIZE, HevcConfig, Mp4Box, ReadBox, Result,
+    WriteBox, box_start, skip_bytes, skip_bytes_to, value_u32, write_zeros,
+};
+use crate::num::{narrow, to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hev1Box {
@@ -36,6 +40,7 @@ impl Default for Hev1Box {
 }
 
 impl Hev1Box {
+    #[must_use]
     pub fn new(config: &HevcConfig) -> Self {
         Hev1Box {
             data_reference_index: 1,
@@ -49,10 +54,12 @@ impl Hev1Box {
         }
     }
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::Hev1Box
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + 8 + 70 + self.hvcc.box_size()
     }
@@ -68,7 +75,7 @@ impl Mp4Box for Hev1Box {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -101,13 +108,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for Hev1Box {
         let depth = reader.read_u16::<BigEndian>()?;
         reader.read_i16::<BigEndian>()?; // pre-defined
 
-        let header = BoxHeader::read(reader)?;
+        let header = BoxHeader::read_within(reader, start + size)?;
         let BoxHeader { name, size: s } = header;
-        if s > size {
-            return Err(Error::InvalidData(
-                "hev1 box contains a box with a larger size than it",
-            ));
-        }
         if name == BoxType::HvcCBox {
             let hvcc = HvcCBox::read_box(reader, s)?;
 
@@ -200,16 +202,23 @@ impl Mp4Box for HvcCBox {
             + self
                 .arrays
                 .iter()
-                .map(|a| 3 + a.nalus.iter().map(|x| 2 + x.data.len() as u64).sum::<u64>())
+                .map(|a| {
+                    3 + a
+                        .nalus
+                        .iter()
+                        .map(|x| 2 + usize_to_u64(x.data.len()))
+                        .sum::<u64>()
+                })
                 .sum::<u64>()
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
-        Ok(format!("configuration_version={} general_profile_space={} general_tier_flag={} general_profile_idc={} general_profile_compatibility_flags={} general_constraint_indicator_flag={} general_level_idc={} min_spatial_segmentation_idc={} parallelism_type={} chroma_format_idc={} bit_depth_luma_minus8={} bit_depth_chroma_minus8={} avg_frame_rate={} constant_frame_rate={} num_temporal_layers={} temporal_id_nested={} length_size_minus_one={}", 
+        Ok(format!(
+            "configuration_version={} general_profile_space={} general_tier_flag={} general_profile_idc={} general_profile_compatibility_flags={} general_constraint_indicator_flag={} general_level_idc={} min_spatial_segmentation_idc={} parallelism_type={} chroma_format_idc={} bit_depth_luma_minus8={} bit_depth_chroma_minus8={} avg_frame_rate={} constant_frame_rate={} num_temporal_layers={} temporal_id_nested={} length_size_minus_one={}",
             self.configuration_version,
             self.general_profile_space,
             self.general_tier_flag,
@@ -248,9 +257,9 @@ impl<R: Read + Seek> ReadBox<&mut R> for HvcCBox {
     fn read_box(reader: &mut R, _size: u64) -> Result<Self> {
         let configuration_version = reader.read_u8()?;
         let params = reader.read_u8()?;
-        let general_profile_space = params & 0b11000000 >> 6;
-        let general_tier_flag = (params & 0b00100000 >> 5) > 0;
-        let general_profile_idc = params & 0b00011111;
+        let general_profile_space = (params & 0b1100_0000) >> 6;
+        let general_tier_flag = params & 0b0010_0000 != 0;
+        let general_profile_idc = params & 0b0001_1111;
 
         let general_profile_compatibility_flags = reader.read_u32::<BigEndian>()?;
         let general_constraint_indicator_flag = reader.read_u48::<BigEndian>()?;
@@ -263,31 +272,31 @@ impl<R: Read + Seek> ReadBox<&mut R> for HvcCBox {
         let avg_frame_rate = reader.read_u16::<BigEndian>()?;
 
         let params = reader.read_u8()?;
-        let constant_frame_rate = params & 0b11000000 >> 6;
-        let num_temporal_layers = params & 0b00111000 >> 3;
-        let temporal_id_nested = (params & 0b00000100 >> 2) > 0;
-        let length_size_minus_one = params & 0b000011;
+        let constant_frame_rate = (params & 0b1100_0000) >> 6;
+        let num_temporal_layers = (params & 0b0011_1000) >> 3;
+        let temporal_id_nested = params & 0b0000_0100 != 0;
+        let length_size_minus_one = params & 0b0000_0011;
 
         let num_of_arrays = reader.read_u8()?;
 
-        let mut arrays = Vec::with_capacity(num_of_arrays as _);
+        let mut arrays = Vec::with_capacity(to_usize(num_of_arrays));
         for _ in 0..num_of_arrays {
             let params = reader.read_u8()?;
             let num_nalus = reader.read_u16::<BigEndian>()?;
-            let mut nalus = Vec::with_capacity(num_nalus as usize);
+            let mut nalus = Vec::with_capacity(to_usize(num_nalus));
 
             for _ in 0..num_nalus {
                 let size = reader.read_u16::<BigEndian>()?;
-                let mut data = vec![0; size as usize];
+                let mut data = vec![0; usize::from(size)];
 
                 reader.read_exact(&mut data)?;
 
-                nalus.push(HvcCArrayNalu { size, data })
+                nalus.push(HvcCArrayNalu { size, data });
             }
 
             arrays.push(HvcCArray {
-                completeness: (params & 0b10000000) > 0,
-                nal_unit_type: params & 0b111111,
+                completeness: params & 0b1000_0000 != 0,
+                nal_unit_type: params & 0b0011_1111,
                 nalus,
             });
         }
@@ -344,10 +353,13 @@ impl<W: Write> WriteBox<&mut W> for HvcCBox {
         writer.write_u8(
             constant_frame_rate | num_temporal_layers | temporal_id_nested | length_size_minus_one,
         )?;
-        writer.write_u8(self.arrays.len() as u8)?;
+        writer.write_u8(narrow(
+            self.arrays.len(),
+            "too many entries for a u8 count",
+        )?)?;
         for arr in &self.arrays {
-            writer.write_u8((arr.nal_unit_type & 0b111111) | u8::from(arr.completeness) << 7)?;
-            writer.write_u16::<BigEndian>(arr.nalus.len() as _)?;
+            writer.write_u8((arr.nal_unit_type & 0b0011_1111) | u8::from(arr.completeness) << 7)?;
+            writer.write_u16::<BigEndian>(narrow(arr.nalus.len(), "too long for a u16 length")?)?;
 
             for nalu in &arr.nalus {
                 writer.write_u16::<BigEndian>(nalu.size)?;
@@ -377,12 +389,29 @@ mod tests {
             depth: 24,
             hvcc: HvcCBox {
                 configuration_version: 1,
+                // Every packed field nonzero and distinct from its
+                // neighbours, so a misplaced mask or shift shows.
+                general_profile_space: 2,
+                general_tier_flag: true,
+                general_profile_idc: 1,
+                constant_frame_rate: 1,
+                num_temporal_layers: 5,
+                temporal_id_nested: true,
+                length_size_minus_one: 3,
+                arrays: vec![HvcCArray {
+                    completeness: true,
+                    nal_unit_type: 33,
+                    nalus: vec![HvcCArrayNalu {
+                        size: 2,
+                        data: vec![0x42, 0x01],
+                    }],
+                }],
                 ..Default::default()
             },
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

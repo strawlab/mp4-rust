@@ -1,7 +1,10 @@
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start, skip_box,
+    skip_bytes_to,
+};
 use crate::mp4box::{mfhd::MfhdBox, traf::TrafBox};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -13,13 +16,15 @@ pub struct MoofBox {
 }
 
 impl MoofBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MoofBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + self.mfhd.box_size();
-        for traf in self.trafs.iter() {
+        for traf in &self.trafs {
             size += traf.box_size();
         }
         size
@@ -36,7 +41,7 @@ impl Mp4Box for MoofBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -56,13 +61,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for MoofBox {
         let end = start + size;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "moof box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::MfhdBox => {
@@ -80,16 +80,13 @@ impl<R: Read + Seek> ReadBox<&mut R> for MoofBox {
             current = reader.stream_position()?;
         }
 
-        if mfhd.is_none() {
+        let Some(mfhd) = mfhd else {
             return Err(Error::BoxNotFound(BoxType::MfhdBox));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
-        Ok(MoofBox {
-            mfhd: mfhd.unwrap(),
-            trafs,
-        })
+        Ok(MoofBox { mfhd, trafs })
     }
 }
 
@@ -99,7 +96,7 @@ impl<W: Write> WriteBox<&mut W> for MoofBox {
         BoxHeader::new(self.box_type(), size).write(writer)?;
 
         self.mfhd.write_box(writer)?;
-        for traf in self.trafs.iter() {
+        for traf in &self.trafs {
             traf.write_box(writer)?;
         }
         Ok(0)

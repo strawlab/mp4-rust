@@ -3,13 +3,13 @@ use std::io::Cursor;
 
 fn main() -> mp4::Result<()> {
     let config = Mp4Config {
-        major_brand: str::parse("isom").unwrap(),
+        major_brand: (*b"isom").into(),
         minor_version: 512,
         compatible_brands: vec![
-            str::parse("isom").unwrap(),
-            str::parse("iso2").unwrap(),
-            str::parse("avc1").unwrap(),
-            str::parse("mp41").unwrap(),
+            (*b"isom").into(),
+            (*b"iso2").into(),
+            (*b"avc1").into(),
+            (*b"mp41").into(),
         ],
         timescale: 1000,
     };
@@ -19,6 +19,6 @@ fn main() -> mp4::Result<()> {
     writer.write_end()?;
 
     let data: Vec<u8> = writer.into_writer().into_inner();
-    println!("{:?}", data);
+    println!("{data:?}");
     Ok(())
 }

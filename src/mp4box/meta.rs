@@ -4,7 +4,12 @@ use serde::Serialize;
 
 use crate::mp4box::hdlr::HdlrBox;
 use crate::mp4box::ilst::IlstBox;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BigEndian, BoxHeader, BoxType, Error, FourCC, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox,
+    ReadBytesExt, Result, SeekFrom, Write, WriteBox, box_start, skip_box, write_box_header_ext,
+};
+use crate::num::narrow;
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "hdlr")]
@@ -28,10 +33,12 @@ pub enum MetaBox {
 const MDIR: FourCC = FourCC { value: *b"mdir" };
 
 impl MetaBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MetaBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
         match self {
@@ -45,8 +52,8 @@ impl MetaBox {
                 size += hdlr.box_size()
                     + data
                         .iter()
-                        .map(|(_, data)| data.len() as u64 + HEADER_SIZE)
-                        .sum::<u64>()
+                        .map(|(_, data)| usize_to_u64(data.len()) + HEADER_SIZE)
+                        .sum::<u64>();
             }
         }
         size
@@ -63,7 +70,7 @@ impl Mp4Box for MetaBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -80,8 +87,8 @@ impl Mp4Box for MetaBox {
 impl Default for MetaBox {
     fn default() -> Self {
         Self::Unknown {
-            hdlr: Default::default(),
-            data: Default::default(),
+            hdlr: HdlrBox::default(),
+            data: Vec::new(),
         }
     }
 }
@@ -100,7 +107,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
                 reader.seek(SeekFrom::Current(-8))?;
             } else {
                 // Looks like we actually have a bad version number or flags.
-                let v = (extended_header >> 24) as u8;
+                let [v, ..] = extended_header.to_be_bytes();
                 return Err(Error::UnsupportedBoxVersion(BoxType::MetaBox, v));
             }
         }
@@ -114,7 +121,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
         let mut hdlr = None;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
 
             match name {
@@ -140,53 +147,48 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
 
         let mut ilst = None;
 
-        match hdlr.handler_type {
-            MDIR => {
-                while current < end {
-                    // Get box header.
-                    let header = BoxHeader::read(reader)?;
-                    let BoxHeader { name, size: s } = header;
+        if hdlr.handler_type == MDIR {
+            while current < end {
+                // Get box header.
+                let header = BoxHeader::read_within(reader, end)?;
+                let BoxHeader { name, size: s } = header;
 
-                    match name {
-                        BoxType::IlstBox => {
-                            ilst = Some(IlstBox::read_box(reader, s)?);
-                        }
-                        _ => {
-                            // XXX warn!()
-                            skip_box(reader, s)?;
-                        }
+                match name {
+                    BoxType::IlstBox => {
+                        ilst = Some(IlstBox::read_box(reader, s)?);
                     }
-
-                    current = reader.stream_position()?;
+                    _ => {
+                        // XXX warn!()
+                        skip_box(reader, s)?;
+                    }
                 }
 
-                Ok(MetaBox::Mdir { ilst })
+                current = reader.stream_position()?;
             }
-            _ => {
-                let mut data = Vec::new();
 
-                while current < end {
-                    // Get box header.
-                    let header = BoxHeader::read(reader)?;
-                    let BoxHeader { name, size: s } = header;
+            Ok(MetaBox::Mdir { ilst })
+        } else {
+            let mut data = Vec::new();
 
-                    match name {
-                        BoxType::HdlrBox => {
-                            skip_box(reader, s)?;
-                        }
-                        _ => {
-                            let mut box_data = vec![0; (s - HEADER_SIZE) as usize];
-                            reader.read_exact(&mut box_data)?;
+            while current < end {
+                // Get box header.
+                let header = BoxHeader::read_within(reader, end)?;
+                let BoxHeader { name, size: s } = header;
 
-                            data.push((name, box_data));
-                        }
-                    }
+                if name == BoxType::HdlrBox {
+                    skip_box(reader, s)?;
+                } else {
+                    // read_within checked that s is at least HEADER_SIZE.
+                    let mut box_data = vec![0; narrow(s - HEADER_SIZE, "box too large")?];
+                    reader.read_exact(&mut box_data)?;
 
-                    current = reader.stream_position()?;
+                    data.push((name, box_data));
                 }
 
-                Ok(MetaBox::Unknown { hdlr, data })
+                current = reader.stream_position()?;
             }
+
+            Ok(MetaBox::Unknown { hdlr, data })
         }
     }
 }
@@ -215,7 +217,8 @@ impl<W: Write> WriteBox<&mut W> for MetaBox {
             }
             Self::Unknown { data, .. } => {
                 for (box_type, data) in data {
-                    BoxHeader::new(*box_type, data.len() as u64 + HEADER_SIZE).write(writer)?;
+                    BoxHeader::new(*box_type, usize_to_u64(data.len()) + HEADER_SIZE)
+                        .write(writer)?;
                     writer.write_all(data)?;
                 }
             }
@@ -236,7 +239,7 @@ mod tests {
 
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -255,7 +258,7 @@ mod tests {
 
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -291,7 +294,7 @@ mod tests {
             handler_type: FourCC::from(*b"test"),
             ..Default::default()
         };
-        let src_data = (BoxType::UnknownBox(0x42494241), b"123".to_vec());
+        let src_data = (BoxType::UnknownBox(0x4249_4241), b"123".to_vec());
         let src_box = MetaBox::Unknown {
             hdlr: src_hdlr,
             data: vec![src_data],
@@ -299,7 +302,7 @@ mod tests {
 
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

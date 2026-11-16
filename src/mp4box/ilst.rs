@@ -6,7 +6,10 @@ use byteorder::ByteOrder;
 use serde::Serialize;
 
 use crate::mp4box::data::DataBox;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BigEndian, BoxHeader, BoxType, DataType, Error, HEADER_SIZE, Metadata, MetadataKey, Mp4Box,
+    ReadBox, Result, Write, WriteBox, box_start, skip_box, skip_bytes_to,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct IlstBox {
@@ -14,10 +17,12 @@ pub struct IlstBox {
 }
 
 impl IlstBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::IlstBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         for item in self.items.values() {
@@ -37,7 +42,7 @@ impl Mp4Box for IlstBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -56,13 +61,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for IlstBox {
         let end = start + size;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "ilst box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::NameBox => {
@@ -132,13 +132,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for IlstItemBox {
         let end = start + size;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "ilst item box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::DataBox => {
@@ -153,20 +148,18 @@ impl<R: Read + Seek> ReadBox<&mut R> for IlstItemBox {
             current = reader.stream_position()?;
         }
 
-        if data.is_none() {
+        let Some(data) = data else {
             return Err(Error::BoxNotFound(BoxType::DataBox));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
-        Ok(IlstItemBox {
-            data: data.unwrap(),
-        })
+        Ok(IlstItemBox { data })
     }
 }
 
-impl<'a> Metadata<'a> for IlstBox {
-    fn title(&self) -> Option<Cow<str>> {
+impl Metadata<'_> for IlstBox {
+    fn title(&self) -> Option<Cow<'_, str>> {
         self.items.get(&MetadataKey::Title).map(item_to_str)
     }
 
@@ -178,7 +171,7 @@ impl<'a> Metadata<'a> for IlstBox {
         self.items.get(&MetadataKey::Poster).map(item_to_bytes)
     }
 
-    fn summary(&self) -> Option<Cow<str>> {
+    fn summary(&self) -> Option<Cow<'_, str>> {
         self.items.get(&MetadataKey::Summary).map(item_to_str)
     }
 }
@@ -187,7 +180,7 @@ fn item_to_bytes(item: &IlstItemBox) -> &[u8] {
     &item.data.data
 }
 
-fn item_to_str(item: &IlstItemBox) -> Cow<str> {
+fn item_to_str(item: &IlstItemBox) -> Cow<'_, str> {
     String::from_utf8_lossy(&item.data.data)
 }
 
@@ -224,7 +217,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -240,7 +233,7 @@ mod tests {
         let src_box = IlstBox::default();
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

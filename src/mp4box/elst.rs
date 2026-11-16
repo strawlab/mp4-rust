@@ -3,7 +3,11 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
+use crate::num::{narrow, to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct ElstBox {
@@ -30,16 +34,18 @@ pub struct ElstEntry {
 }
 
 impl ElstBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::ElstBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if self.computed_version() == 1 {
-            size += self.entries.len() as u64 * 20;
+            size += usize_to_u64(self.entries.len()) * 20;
         } else {
-            size += self.entries.len() as u64 * 12;
+            size += usize_to_u64(self.entries.len()) * 12;
         }
         size
     }
@@ -51,15 +57,11 @@ impl ElstBox {
     /// that may predate such an entry being added.
     fn computed_version(&self) -> u8 {
         let needs_v1 = self.entries.iter().any(|entry| {
-            entry.segment_duration > u32::MAX as u64
-                || entry.media_time > i32::MAX as i64
-                || entry.media_time < i32::MIN as i64
+            entry.segment_duration > u64::from(u32::MAX)
+                || entry.media_time > i64::from(i32::MAX)
+                || entry.media_time < i64::from(i32::MIN)
         });
-        if needs_v1 {
-            1
-        } else {
-            0
-        }
+        u8::from(needs_v1)
     }
 }
 
@@ -73,7 +75,7 @@ impl Mp4Box for ElstBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -104,14 +106,14 @@ impl<R: Read + Seek> ReadBox<&mut R> for ElstBox {
         if u64::from(entry_count)
             > size
                 .saturating_sub(header_size)
-                .saturating_sub(other_size as u64)
-                / entry_size as u64
+                .saturating_sub(usize_to_u64(other_size))
+                / usize_to_u64(entry_size)
         {
             return Err(Error::InvalidData(
                 "elst entry_count indicates more entries than could fit in the box",
             ));
         }
-        let mut entries = Vec::with_capacity(entry_count as usize);
+        let mut entries = Vec::with_capacity(to_usize(entry_count));
         for _ in 0..entry_count {
             let (segment_duration, media_time) = if version == 1 {
                 (
@@ -120,8 +122,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for ElstBox {
                 )
             } else {
                 (
-                    reader.read_u32::<BigEndian>()? as u64,
-                    reader.read_i32::<BigEndian>()? as i64,
+                    u64::from(reader.read_u32::<BigEndian>()?),
+                    i64::from(reader.read_i32::<BigEndian>()?),
                 )
             };
 
@@ -152,14 +154,21 @@ impl<W: Write> WriteBox<&mut W> for ElstBox {
         let version = self.computed_version();
         write_box_header_ext(writer, version, self.flags)?;
 
-        writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
-        for entry in self.entries.iter() {
+        writer.write_u32::<BigEndian>(narrow(
+            self.entries.len(),
+            "too many entries for a u32 count",
+        )?)?;
+        for entry in &self.entries {
             if version == 1 {
                 writer.write_u64::<BigEndian>(entry.segment_duration)?;
                 writer.write_i64::<BigEndian>(entry.media_time)?;
             } else {
-                writer.write_u32::<BigEndian>(entry.segment_duration as u32)?;
-                writer.write_i32::<BigEndian>(entry.media_time as i32)?;
+                // computed_version chose version 0, so these fit.
+                writer.write_u32::<BigEndian>(narrow(
+                    entry.segment_duration,
+                    "elst segment_duration",
+                )?)?;
+                writer.write_i32::<BigEndian>(narrow(entry.media_time, "elst media_time")?)?;
             }
             writer.write_u16::<BigEndian>(entry.media_rate)?;
             writer.write_u16::<BigEndian>(entry.media_rate_fraction)?;
@@ -181,7 +190,7 @@ mod tests {
             version: 0,
             flags: 0,
             entries: vec![ElstEntry {
-                segment_duration: 634634,
+                segment_duration: 634_634,
                 media_time: 0,
                 media_rate: 1,
                 media_rate_fraction: 0,
@@ -189,7 +198,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -208,15 +217,15 @@ mod tests {
             version: 1,
             flags: 0,
             entries: vec![ElstEntry {
-                segment_duration: 634634,
-                media_time: i32::MAX as i64 + 1,
+                segment_duration: 634_634,
+                media_time: i64::from(i32::MAX) + 1,
                 media_rate: 1,
                 media_rate_fraction: 0,
             }],
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         assert_eq!(
             buf[8], 1,
             "version byte must be 1 when media_time overflows i32"
@@ -248,7 +257,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         assert_eq!(buf[8], 0, "media_time=-1 fits in i32, so version stays 0");
 
         let mut reader = Cursor::new(&buf);
@@ -268,7 +277,7 @@ mod tests {
             version: 0,
             flags: 0,
             entries: vec![ElstEntry {
-                segment_duration: u32::MAX as u64 + 1,
+                segment_duration: u64::from(u32::MAX) + 1,
                 media_time: 1024,
                 media_rate: 1,
                 media_rate_fraction: 0,
@@ -276,7 +285,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         assert_eq!(
             buf[8], 1,
             "version byte must be 1 when segment_duration overflows u32"

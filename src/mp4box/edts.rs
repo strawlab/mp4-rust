@@ -2,7 +2,9 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
 use crate::mp4box::elst::ElstBox;
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start, skip_bytes_to,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct EdtsBox {
@@ -11,13 +13,15 @@ pub struct EdtsBox {
 
 impl EdtsBox {
     pub(crate) fn new() -> EdtsBox {
-        Default::default()
+        EdtsBox::default()
     }
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::EdtsBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         if let Some(ref elst) = self.elst {
@@ -37,7 +41,7 @@ impl Mp4Box for EdtsBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -52,13 +56,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for EdtsBox {
 
         let mut edts = EdtsBox::new();
 
-        let header = BoxHeader::read(reader)?;
+        let header = BoxHeader::read_within(reader, start + size)?;
         let BoxHeader { name, size: s } = header;
-        if s > size {
-            return Err(Error::InvalidData(
-                "edts box contains a box with a larger size than it",
-            ));
-        }
 
         if let BoxType::ElstBox = name {
             let elst = ElstBox::read_box(reader, s)?;

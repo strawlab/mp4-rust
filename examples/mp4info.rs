@@ -15,7 +15,7 @@ fn main() {
     }
 
     if let Err(err) = info(&args[1]) {
-        let _ = writeln!(io::stderr(), "{}", err);
+        let _ = writeln!(io::stderr(), "{err}");
     }
 }
 
@@ -30,11 +30,11 @@ fn info<P: AsRef<Path>>(filename: &P) -> Result<()> {
     println!("  file size:          {}", mp4.size());
     println!("  major_brand:        {}", mp4.major_brand());
     let mut compatible_brands = String::new();
-    for brand in mp4.compatible_brands().iter() {
+    for brand in mp4.compatible_brands() {
         compatible_brands.push_str(&brand.to_string());
         compatible_brands.push(' ');
     }
-    println!("  compatible_brands:  {}\n", compatible_brands);
+    println!("  compatible_brands:  {compatible_brands}\n");
 
     println!("Movie:");
     println!("  version:        {}", mp4.moov.mvhd.version);
@@ -127,7 +127,7 @@ fn audio_info(track: &Mp4Track) -> Result<String> {
 
 fn subtitle_info(track: &Mp4Track) -> Result<String> {
     if track.trak.mdia.minf.stbl.stsd.tx3g.is_some() {
-        Ok(format!("{} ({:?})", track.media_type()?, track.box_type()?,))
+        Ok(format!("{} ({:?})", track.media_type()?, track.box_type()?))
     } else {
         Err(Error::InvalidData("tx3g box not found"))
     }
@@ -135,8 +135,8 @@ fn subtitle_info(track: &Mp4Track) -> Result<String> {
 
 fn creation_time(creation_time: u64) -> u64 {
     // convert from MP4 epoch (1904-01-01) to Unix epoch (1970-01-01)
-    if creation_time >= 2082844800 {
-        creation_time - 2082844800
+    if creation_time >= 2_082_844_800 {
+        creation_time - 2_082_844_800
     } else {
         creation_time
     }

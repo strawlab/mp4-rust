@@ -2,7 +2,10 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start,
+    read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct TfhdBox {
@@ -25,10 +28,12 @@ impl TfhdBox {
     pub const FLAG_DURATION_IS_EMPTY: u32 = 0x10000;
     pub const FLAG_DEFAULT_BASE_IS_MOOF: u32 = 0x20000;
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::TfhdBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut sum = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if TfhdBox::FLAG_BASE_DATA_OFFSET & self.flags > 0 {
@@ -60,7 +65,7 @@ impl Mp4Box for TfhdBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -163,7 +168,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -186,11 +191,11 @@ mod tests {
             sample_description_index: Some(1),
             default_sample_duration: Some(512),
             default_sample_size: None,
-            default_sample_flags: Some(0x1010000),
+            default_sample_flags: Some(0x0101_0000),
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

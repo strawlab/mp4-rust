@@ -1,7 +1,10 @@
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start, skip_box,
+    skip_bytes_to,
+};
 use crate::mp4box::{
     co64::Co64Box, cslg::CslgBox, ctts::CttsBox, stco::StcoBox, stsc::StscBox, stsd::StsdBox,
     stss::StssBox, stsz::StszBox, stts::SttsBox,
@@ -31,10 +34,12 @@ pub struct StblBox {
 }
 
 impl StblBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::StblBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         size += self.stsd.box_size();
@@ -70,7 +75,7 @@ impl Mp4Box for StblBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -97,13 +102,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for StblBox {
         let end = start + size;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "stbl box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::StsdBox => {
@@ -141,18 +141,18 @@ impl<R: Read + Seek> ReadBox<&mut R> for StblBox {
             current = reader.stream_position()?;
         }
 
-        if stsd.is_none() {
+        let Some(stsd) = stsd else {
             return Err(Error::BoxNotFound(BoxType::StsdBox));
-        }
-        if stts.is_none() {
+        };
+        let Some(stts) = stts else {
             return Err(Error::BoxNotFound(BoxType::SttsBox));
-        }
-        if stsc.is_none() {
+        };
+        let Some(stsc) = stsc else {
             return Err(Error::BoxNotFound(BoxType::StscBox));
-        }
-        if stsz.is_none() {
+        };
+        let Some(stsz) = stsz else {
             return Err(Error::BoxNotFound(BoxType::StszBox));
-        }
+        };
         if stco.is_none() && co64.is_none() {
             return Err(Error::Box2NotFound(BoxType::StcoBox, BoxType::Co64Box));
         }
@@ -160,13 +160,13 @@ impl<R: Read + Seek> ReadBox<&mut R> for StblBox {
         skip_bytes_to(reader, start + size)?;
 
         Ok(StblBox {
-            stsd: stsd.unwrap(),
-            stts: stts.unwrap(),
+            stsd,
+            stts,
             ctts,
             cslg,
             stss,
-            stsc: stsc.unwrap(),
-            stsz: stsz.unwrap(),
+            stsc,
+            stsz,
             stco,
             co64,
         })
@@ -251,7 +251,7 @@ mod tests {
 
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

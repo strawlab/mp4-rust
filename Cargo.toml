@@ -2,27 +2,49 @@
 name = "mp4"
 version = "0.14.0"
 authors = ["Alf <alf.g.jr@gmail.com>"]
-edition = "2018"
-description = "MP4 reader and writer library in Rust."
-documentation = "https://docs.rs/mp4"
+edition = "2024"
+description = "MP4 reader and writer library in Rust (strawlab fork)."
 readme = "README.md"
-homepage = "https://github.com/alfg/mp4-rust"
-repository = "https://github.com/alfg/mp4-rust"
+repository = "https://github.com/strawlab/mp4-rust"
 keywords = ["mp4", "iso-mp4", "isobmff", "video", "multimedia"]
 license = "MIT"
-include = ["src", "benches", "Cargo.toml", "README", "LICENSE"]
+rust-version = "1.100"
+include = ["src", "benches", "Cargo.toml", "README.md", "LICENSE"]
+# The crates.io name `mp4` belongs to the upstream project. This fork is used
+# as a git dependency.
+publish = false
 
 [dependencies]
 thiserror = "2.0.21"
-byteorder = "1"
-bytes = "1.1.0"
-num-rational = { version = "0.4.0", features = ["serde"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+byteorder = "1.5.0"
+bytes = "1.12.1"
+num-rational = { version = "0.4.2", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 
 [dev-dependencies]
-criterion = "0.3"
+criterion = "0.8.2"
 
 [[bench]]
 name = "bench_main"
 harness = false
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+as_conversions = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# Box and field names from the specification (stss, stsc, stsz) are alike.
+similar_names = "allow"
+# Like missing_docs, left for a documentation pass.
+missing_errors_doc = "allow"

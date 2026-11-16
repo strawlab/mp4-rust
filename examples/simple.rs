@@ -1,7 +1,7 @@
 use std::env;
 use std::fs::File;
 
-fn main() {
+fn main() -> mp4::Result<()> {
     let args: Vec<String> = env::args().collect();
 
     if args.len() < 2 {
@@ -10,8 +10,8 @@ fn main() {
     }
 
     let filename = &args[1];
-    let f = File::open(filename).unwrap();
-    let mp4 = mp4::read_mp4(f).unwrap();
+    let f = File::open(filename)?;
+    let mp4 = mp4::read_mp4(f)?;
 
     println!("Major Brand: {}", mp4.major_brand());
 
@@ -20,8 +20,9 @@ fn main() {
             "Track: #{}({}) {} {}",
             track.track_id(),
             track.language(),
-            track.track_type().unwrap(),
-            track.box_type().unwrap(),
+            track.track_type()?,
+            track.box_type()?,
         );
     }
+    Ok(())
 }

@@ -2,7 +2,11 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FourCC, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start,
+    skip_bytes_to,
+};
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct FtypBox {
@@ -12,12 +16,14 @@ pub struct FtypBox {
 }
 
 impl FtypBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::FtypBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
-        HEADER_SIZE + 8 + (4 * self.compatible_brands.len() as u64)
+        HEADER_SIZE + 8 + (4 * usize_to_u64(self.compatible_brands.len()))
     }
 }
 
@@ -31,12 +37,12 @@ impl Mp4Box for FtypBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
         let mut compatible_brands = Vec::new();
-        for brand in self.compatible_brands.iter() {
+        for brand in &self.compatible_brands {
             compatible_brands.push(brand.to_string());
         }
         let s = format!(
@@ -53,7 +59,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for FtypBox {
     fn read_box(reader: &mut R, size: u64) -> Result<Self> {
         let start = box_start(reader)?;
 
-        if size < 16 || size % 4 != 0 {
+        if size < 16 || !size.is_multiple_of(4) {
             return Err(Error::InvalidData("ftyp size too small or not aligned"));
         }
         let brand_count = (size - 16) / 4; // header + major + minor
@@ -83,7 +89,7 @@ impl<W: Write> WriteBox<&mut W> for FtypBox {
 
         writer.write_u32::<BigEndian>((&self.major_brand).into())?;
         writer.write_u32::<BigEndian>(self.minor_version)?;
-        for b in self.compatible_brands.iter() {
+        for b in &self.compatible_brands {
             writer.write_u32::<BigEndian>(b.into())?;
         }
         Ok(size)
@@ -110,7 +116,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

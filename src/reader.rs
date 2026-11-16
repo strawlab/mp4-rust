@@ -3,7 +3,10 @@ use std::io::{Read, Seek};
 use std::time::Duration;
 
 use crate::meta::MetaBox;
-use crate::*;
+use crate::{
+    BoxHeader, BoxType, EmsgBox, Error, FourCC, FtypBox, Metadata, MoofBox, MoovBox, Mp4Sample,
+    Mp4Track, ReadBox, Result, skip_box, track,
+};
 
 #[derive(Debug)]
 pub struct Mp4Reader<R> {
@@ -32,26 +35,20 @@ impl<R: Read + Seek> Mp4Reader<R> {
             // Get box header.
             let header = BoxHeader::read(&mut reader)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "file contains a box with a larger size than it",
-                ));
-            }
 
-            // Break if size zero BoxHeader, which can result in dead-loop.
+            // A box of size 0 extends to the end of the file. Its contents
+            // are not read.
             if s == 0 {
                 break;
             }
+            header.check_within(&mut reader, size)?;
 
             // Match and parse the atom boxes.
             match name {
                 BoxType::FtypBox => {
                     ftyp = Some(FtypBox::read_box(&mut reader, s)?);
                 }
-                BoxType::FreeBox => {
-                    skip_box(&mut reader, s)?;
-                }
-                BoxType::MdatBox => {
+                BoxType::FreeBox | BoxType::MdatBox => {
                     skip_box(&mut reader, s)?;
                 }
                 BoxType::MoovBox => {
@@ -75,42 +72,37 @@ impl<R: Read + Seek> Mp4Reader<R> {
             current = reader.stream_position()?;
         }
 
-        if ftyp.is_none() {
+        let Some(ftyp) = ftyp else {
             return Err(Error::BoxNotFound(BoxType::FtypBox));
-        }
-        if moov.is_none() {
+        };
+        let Some(moov) = moov else {
             return Err(Error::BoxNotFound(BoxType::MoovBox));
-        }
+        };
 
         let size = current - start;
-        let mut tracks = if let Some(ref moov) = moov {
-            if moov.traks.iter().any(|trak| trak.tkhd.track_id == 0) {
-                return Err(Error::InvalidData("illegal track id 0"));
-            }
-            moov.traks
-                .iter()
-                .map(|trak| (trak.tkhd.track_id, Mp4Track::from(trak)))
-                .collect()
-        } else {
-            HashMap::new()
-        };
+        if moov.traks.iter().any(|trak| trak.tkhd.track_id == 0) {
+            return Err(Error::InvalidData("illegal track id 0"));
+        }
+        let mut tracks: HashMap<u32, Mp4Track> = moov
+            .traks
+            .iter()
+            .map(|trak| Ok((trak.tkhd.track_id, Mp4Track::from(trak)?)))
+            .collect::<Result<_>>()?;
 
         // Update tracks if any fragmented (moof) boxes are found.
         if !moofs.is_empty() {
-            let mut default_sample_duration = 0;
-            if let Some(ref moov) = moov {
-                if let Some(ref mvex) = &moov.mvex {
-                    default_sample_duration = mvex.trex.default_sample_duration
-                }
-            }
+            let default_sample_duration = moov
+                .mvex
+                .as_ref()
+                .map_or(0, |mvex| mvex.trex.default_sample_duration);
 
             for (moof, moof_offset) in moofs.iter().zip(moof_offsets) {
-                for traf in moof.trafs.iter() {
+                for traf in &moof.trafs {
                     let track_id = traf.tfhd.track_id;
                     if let Some(track) = tracks.get_mut(&track_id) {
                         track.default_sample_duration = default_sample_duration;
                         track.moof_offsets.push(moof_offset);
-                        track.trafs.push(traf.clone())
+                        track.trafs.push(traf.clone());
                     } else {
                         return Err(Error::TrakNotFound(track_id));
                     }
@@ -120,12 +112,12 @@ impl<R: Read + Seek> Mp4Reader<R> {
 
         Ok(Mp4Reader {
             reader,
-            ftyp: ftyp.unwrap(),
-            moov: moov.unwrap(),
+            ftyp,
+            moov,
             moofs,
             emsgs,
-            size,
             tracks,
+            size,
         })
     }
 
@@ -144,16 +136,13 @@ impl<R: Read + Seek> Mp4Reader<R> {
             // Get box header.
             let header = BoxHeader::read(&mut reader)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "file contains a box with a larger size than it",
-                ));
-            }
 
-            // Break if size zero BoxHeader, which can result in dead-loop.
+            // A box of size 0 extends to the end of the file. Its contents
+            // are not read.
             if s == 0 {
                 break;
             }
+            header.check_within(&mut reader, size)?;
 
             // Match and parse the atom boxes.
             match name {
@@ -183,21 +172,21 @@ impl<R: Read + Seek> Mp4Reader<R> {
             .moov
             .traks
             .iter()
-            .map(|trak| (trak.tkhd.track_id, Mp4Track::from(trak)))
-            .collect();
+            .map(|trak| Ok((trak.tkhd.track_id, Mp4Track::from(trak)?)))
+            .collect::<Result<_>>()?;
 
         let mut default_sample_duration = 0;
-        if let Some(ref mvex) = &self.moov.mvex {
-            default_sample_duration = mvex.trex.default_sample_duration
+        if let Some(mvex) = &self.moov.mvex {
+            default_sample_duration = mvex.trex.default_sample_duration;
         }
 
         for (moof, moof_offset) in moofs.iter().zip(moof_offsets) {
-            for traf in moof.trafs.iter() {
+            for traf in &moof.trafs {
                 let track_id = traf.tfhd.track_id;
                 if let Some(track) = tracks.get_mut(&track_id) {
                     track.default_sample_duration = default_sample_duration;
                     track.moof_offsets.push(moof_offset);
-                    track.trafs.push(traf.clone())
+                    track.trafs.push(traf.clone());
                 } else {
                     return Err(Error::TrakNotFound(track_id));
                 }
@@ -231,8 +220,14 @@ impl<R: Read + Seek> Mp4Reader<R> {
         &self.ftyp.compatible_brands
     }
 
+    /// The duration of the movie, in whole milliseconds. Zero if the movie's
+    /// timescale is 0.
     pub fn duration(&self) -> Duration {
-        Duration::from_millis(self.moov.mvhd.duration * 1000 / self.moov.mvhd.timescale as u64)
+        Duration::from_millis(track::ticks_to_units(
+            self.moov.mvhd.duration,
+            self.moov.mvhd.timescale,
+            1000,
+        ))
     }
 
     pub fn timescale(&self) -> u32 {
@@ -285,7 +280,7 @@ impl<R> Mp4Reader<R> {
         self.moov.udta.as_ref().and_then(|udta| {
             udta.meta.as_ref().and_then(|meta| match meta {
                 MetaBox::Mdir { ilst } => ilst.as_ref(),
-                _ => None,
+                MetaBox::Unknown { .. } => None,
             })
         })
     }

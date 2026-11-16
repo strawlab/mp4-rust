@@ -99,7 +99,7 @@ fn test_read_mp4() {
     assert_eq!(track1.video_profile().unwrap(), AvcProfile::AvcHigh);
     assert_eq!(track1.width(), 320);
     assert_eq!(track1.height(), 240);
-    assert_eq!(track1.bitrate(), 150200);
+    assert_eq!(track1.bitrate(), 150_200);
     assert_eq!(track1.frame_rate(), 25.00);
 
     // track #2
@@ -150,7 +150,7 @@ fn test_read_extended_audio_object_type() {
         15
     );
     assert_eq!(track.channel_config().unwrap(), ChannelConfig::Stereo);
-    assert_eq!(track.bitrate(), 839250);
+    assert_eq!(track.bitrate(), 839_250);
 }
 
 fn get_reader(path: &str) -> Mp4Reader<BufReader<File>> {
@@ -158,7 +158,7 @@ fn get_reader(path: &str) -> Mp4Reader<BufReader<File>> {
     let f_size = f.metadata().unwrap().len();
     let reader = BufReader::new(f);
 
-    mp4::Mp4Reader::read_header(reader, f_size).unwrap()
+    Mp4Reader::read_header(reader, f_size).unwrap()
 }
 
 #[test]
@@ -208,4 +208,170 @@ fn test_read_fragments() {
     );
     let eos = mp4_fragment.read_sample(1, 2);
     assert!(eos.is_err());
+}
+
+/// Read `tests/samples/minimal.mp4` with the 4 bytes at `pos` replaced by
+/// `value`, big-endian.
+fn read_minimal_with_u32_at(pos: usize, value: u32) -> mp4::Result<()> {
+    let mut data = fs::read("tests/samples/minimal.mp4").unwrap();
+    data[pos..pos + 4].copy_from_slice(&value.to_be_bytes());
+    let size = u64::try_from(data.len()).unwrap();
+    Mp4Reader::read_header(std::io::Cursor::new(data), size).map(|_| ())
+}
+
+#[test]
+fn test_read_child_box_too_small() {
+    // The size of the mvhd box, the first child of moov (at 32). Sizes
+    // smaller than a box header used to make the reader seek backwards and
+    // loop forever.
+    const MVHD: usize = 40;
+    assert!(read_minimal_with_u32_at(MVHD, 0x6c).is_ok());
+    for size in [0, 4, 7] {
+        let err = read_minimal_with_u32_at(MVHD, size).unwrap_err();
+        assert!(matches!(err, mp4::Error::InvalidData(_)), "{size}: {err}");
+    }
+}
+
+#[test]
+fn test_read_child_box_beyond_parent() {
+    // An mvhd box larger than the moov box containing it, but not than the
+    // file.
+    let err = read_minimal_with_u32_at(40, 0x4f9).unwrap_err();
+    assert!(matches!(err, mp4::Error::InvalidData(_)), "{err}");
+}
+
+/// Open `data` and read everything from it, as a user of the crate might.
+/// Errors are fine; this must not panic, loop or allocate without bound.
+fn read_everything(data: Vec<u8>) {
+    let size = u64::try_from(data.len()).unwrap();
+    let Ok(mut mp4) = Mp4Reader::read_header(std::io::Cursor::new(data), size) else {
+        return;
+    };
+    let _ = mp4.duration();
+    let mut track_ids = Vec::new();
+    for (id, track) in mp4.tracks() {
+        let _ = (track.duration(), track.frame_rate(), track.bitrate());
+        track_ids.push(*id);
+    }
+    for id in track_ids {
+        let n = mp4.sample_count(id).unwrap_or(0).min(100);
+        for sample_id in 0..=n + 1 {
+            let _ = mp4.read_sample(id, sample_id);
+            let _ = mp4.sample_offset(id, sample_id);
+            let _ = mp4.sample_time_duration(id, sample_id);
+        }
+    }
+}
+
+#[test]
+fn test_read_damaged_sample_tables() {
+    // Each of these changes to tests/samples/minimal.mp4 made reading it
+    // panic, or (the last) allocate 2 GiB for one sample.
+    let words = [
+        (60, 0),            // mvhd timescale: divide by zero
+        (311, 0),           // mdhd timescale: divide by zero
+        (632, 0),           // stco entry count: chunk id 0
+        (636, 0),           // stsc samples_per_chunk: divide by zero
+        (604, 0),           // stts sample count: sample beyond stts
+        (1091, 1),          // stts of the second track
+        (656, 0x8000_0000), // stsz sample size
+    ];
+    for (pos, value) in words {
+        let mut data = fs::read("tests/samples/minimal.mp4").unwrap();
+        data[pos..pos + 4].copy_from_slice(&u32::to_be_bytes(value));
+        read_everything(data);
+    }
+    // mvhd version 1: the duration becomes huge.
+    let mut data = fs::read("tests/samples/minimal.mp4").unwrap();
+    data[48] = 1;
+    read_everything(data);
+}
+
+/// Variants of `data`: every truncation, and each byte and each 4-byte
+/// word replaced by a few values that make sizes, counts and offsets zero,
+/// small or huge.
+fn damaged_variants(data: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    let truncated = (0..data.len()).map(|len| data[..len].to_vec());
+    let bytes = (0..data.len()).flat_map(move |pos| {
+        [0x00, 0x01, 0x7F, 0x80, 0xFF]
+            .into_iter()
+            .map(move |value| {
+                let mut damaged = data.to_vec();
+                damaged[pos] = value;
+                damaged
+            })
+    });
+    let words = (0..data.len().saturating_sub(3)).flat_map(move |pos| {
+        [0, 1, 0x8000_0000, u32::MAX].into_iter().map(move |value| {
+            let mut damaged = data.to_vec();
+            damaged[pos..pos + 4].copy_from_slice(&value.to_be_bytes());
+            damaged
+        })
+    });
+    truncated.chain(bytes).chain(words)
+}
+
+#[test]
+fn test_read_damaged_files() {
+    for path in [
+        "tests/samples/minimal.mp4",
+        "tests/samples/minimal_init.mp4",
+        "tests/samples/extended_audio_object_type.mp4",
+    ] {
+        let data = fs::read(path).unwrap();
+        for damaged in damaged_variants(&data) {
+            read_everything(damaged);
+        }
+    }
+}
+
+#[test]
+fn test_read_damaged_fragments() {
+    let init = fs::read("tests/samples/minimal_init.mp4").unwrap();
+    let init = Mp4Reader::read_header(
+        std::io::Cursor::new(&init[..]),
+        u64::try_from(init.len()).unwrap(),
+    )
+    .unwrap();
+    let fragment = fs::read("tests/samples/minimal_fragment.m4s").unwrap();
+    for damaged in damaged_variants(&fragment) {
+        let size = u64::try_from(damaged.len()).unwrap();
+        let Ok(mut mp4) = init.read_fragment_header(std::io::Cursor::new(damaged), size) else {
+            continue;
+        };
+        let track_ids: Vec<u32> = mp4.tracks().keys().copied().collect();
+        for id in track_ids {
+            let n = mp4.sample_count(id).unwrap_or(0).min(100);
+            for sample_id in 0..=n + 1 {
+                let _ = mp4.read_sample(id, sample_id);
+                let _ = mp4.sample_offset(id, sample_id);
+                let _ = mp4.sample_time_duration(id, sample_id);
+            }
+        }
+    }
+}
+
+#[test]
+fn test_write_track_timescale_zero() {
+    // A timescale of 0 made writing samples divide by zero.
+    let config = mp4::Mp4Config {
+        major_brand: (*b"isom").into(),
+        minor_version: 0,
+        compatible_brands: vec![],
+        timescale: 1000,
+    };
+    let mut writer =
+        mp4::Mp4Writer::write_start(std::io::Cursor::new(Vec::new()), &config).unwrap();
+    let track = mp4::TrackConfig {
+        track_type: TrackType::Video,
+        timescale: 0,
+        language: String::from("und"),
+        media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+            width: 16,
+            height: 16,
+            seq_param_set: vec![0x67, 66, 0, 30, 0x80],
+            pic_param_set: vec![0x68, 0xCE, 0x38, 0x80],
+        }),
+    };
+    assert!(writer.add_track(&track).is_err());
 }

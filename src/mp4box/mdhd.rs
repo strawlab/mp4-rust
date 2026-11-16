@@ -1,9 +1,13 @@
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
-use std::char::{decode_utf16, REPLACEMENT_CHARACTER};
+use std::char::{REPLACEMENT_CHARACTER, decode_utf16};
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
+use crate::num::narrow;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MdhdBox {
@@ -17,10 +21,12 @@ pub struct MdhdBox {
 }
 
 impl MdhdBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MdhdBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
 
@@ -58,7 +64,7 @@ impl Mp4Box for MdhdBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -85,10 +91,10 @@ impl<R: Read + Seek> ReadBox<&mut R> for MdhdBox {
             )
         } else if version == 0 {
             (
-                reader.read_u32::<BigEndian>()? as u64,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
+                u64::from(reader.read_u32::<BigEndian>()?),
                 reader.read_u32::<BigEndian>()?,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
             )
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
@@ -123,10 +129,17 @@ impl<W: Write> WriteBox<&mut W> for MdhdBox {
             writer.write_u32::<BigEndian>(self.timescale)?;
             writer.write_u64::<BigEndian>(self.duration)?;
         } else if self.version == 0 {
-            writer.write_u32::<BigEndian>(self.creation_time as u32)?;
-            writer.write_u32::<BigEndian>(self.modification_time as u32)?;
+            writer.write_u32::<BigEndian>(narrow(
+                self.creation_time,
+                "mdhd creation_time needs version 1",
+            )?)?;
+            writer.write_u32::<BigEndian>(narrow(
+                self.modification_time,
+                "mdhd modification_time needs version 1",
+            )?)?;
             writer.write_u32::<BigEndian>(self.timescale)?;
-            writer.write_u32::<BigEndian>(self.duration as u32)?;
+            writer
+                .write_u32::<BigEndian>(narrow(self.duration, "mdhd duration needs version 1")?)?;
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
         }
@@ -147,11 +160,10 @@ fn language_string(language: u16) -> String {
     lang[2] = ((language) & 0x1F) + 0x60;
 
     // Decode utf-16 encoded bytes into a string.
-    let lang_str = decode_utf16(lang.iter().cloned())
-        .map(|r| r.unwrap_or(REPLACEMENT_CHARACTER))
-        .collect::<String>();
 
-    lang_str
+    decode_utf16(lang.iter().copied())
+        .map(|r| r.unwrap_or(REPLACEMENT_CHARACTER))
+        .collect::<String>()
 }
 
 fn language_code(language: &str) -> u16 {
@@ -189,12 +201,12 @@ mod tests {
             creation_time: 100,
             modification_time: 200,
             timescale: 48000,
-            duration: 30439936,
+            duration: 30_439_936,
             language: String::from("und"),
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -213,12 +225,12 @@ mod tests {
             creation_time: 100,
             modification_time: 200,
             timescale: 48000,
-            duration: 30439936,
+            duration: 30_439_936,
             language: String::from("eng"),
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

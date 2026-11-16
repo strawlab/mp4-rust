@@ -2,7 +2,11 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    AacConfig, BoxHeader, BoxType, Error, FixedPointU16, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box,
+    ReadBox, Result, WriteBox, box_start, read_box_header_ext, skip_bytes, skip_bytes_to,
+    value_u32, write_box_header_ext,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Mp4aBox {
@@ -28,20 +32,25 @@ impl Default for Mp4aBox {
 }
 
 impl Mp4aBox {
+    #[must_use]
     pub fn new(config: &AacConfig) -> Self {
         Self {
             data_reference_index: 1,
-            channelcount: config.chan_conf as u16,
+            channelcount: u16::from(u8::from(config.chan_conf)),
             samplesize: 16,
-            samplerate: FixedPointU16::new(config.freq_index.freq() as u16),
+            // The 16.16 field cannot hold rates above 65535 Hz; as ffmpeg
+            // does, write 0 for them (the decoder configuration has the rate).
+            samplerate: FixedPointU16::new(u16::try_from(config.freq_index.freq()).unwrap_or(0)),
             esds: Some(EsdsBox::new(config)),
         }
     }
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::Mp4aBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + 8 + 20;
         if let Some(ref esds) = self.esds {
@@ -61,7 +70,7 @@ impl Mp4Box for Mp4aBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -104,13 +113,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for Mp4aBox {
             if current >= end {
                 break;
             }
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "mp4a box contains a box with a larger size than it",
-                ));
-            }
             if name == BoxType::EsdsBox {
                 esds = Some(EsdsBox::read_box(reader, s)?);
                 break;
@@ -184,12 +188,12 @@ impl Mp4Box for EsdsBox {
         HEADER_SIZE
             + HEADER_EXT_SIZE
             + 1
-            + size_of_length(ESDescriptor::desc_size()) as u64
-            + ESDescriptor::desc_size() as u64
+            + u64::from(size_of_length(ESDescriptor::desc_size()))
+            + u64::from(ESDescriptor::desc_size())
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -218,16 +222,16 @@ impl<R: Read + Seek> ReadBox<&mut R> for EsdsBox {
             current = reader.stream_position()?;
         }
 
-        if es_desc.is_none() {
+        let Some(es_desc) = es_desc else {
             return Err(Error::InvalidData("ESDescriptor not found"));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
         Ok(EsdsBox {
             version,
             flags,
-            es_desc: es_desc.unwrap(),
+            es_desc,
         })
     }
 }
@@ -264,7 +268,7 @@ fn read_desc<R: Read>(reader: &mut R) -> Result<(u8, u32)> {
     let mut size: u32 = 0;
     for _ in 0..4 {
         let b = reader.read_u8()?;
-        size = (size << 7) | (b & 0x7F) as u32;
+        size = (size << 7) | u32::from(b & 0x7F);
         if b & 0x80 == 0 {
             break;
         }
@@ -277,7 +281,7 @@ fn size_of_length(size: u32) -> u32 {
     match size {
         0x0..=0x7F => 1,
         0x80..=0x3FFF => 2,
-        0x4000..=0x1FFFFF => 3,
+        0x4000..=0x1F_FFFF => 3,
         _ => 4,
     }
 }
@@ -285,21 +289,22 @@ fn size_of_length(size: u32) -> u32 {
 fn write_desc<W: Write>(writer: &mut W, tag: u8, size: u32) -> Result<u64> {
     writer.write_u8(tag)?;
 
-    if size as u64 > std::u32::MAX as u64 {
+    if u64::from(size) > u64::from(u32::MAX) {
         return Err(Error::InvalidData("invalid descriptor length range"));
     }
 
     let nbytes = size_of_length(size);
 
     for i in 0..nbytes {
-        let mut b = (size >> ((nbytes - i - 1) * 7)) as u8 & 0x7F;
+        let [.., low_byte] = (size >> ((nbytes - i - 1) * 7)).to_be_bytes();
+        let mut b = low_byte & 0x7F;
         if i < nbytes - 1 {
             b |= 0x80;
         }
         writer.write_u8(b)?;
     }
 
-    Ok(1 + nbytes as u64)
+    Ok(1 + u64::from(nbytes))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -346,7 +351,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for ESDescriptor {
         let mut sl_config = None;
 
         let mut current = reader.stream_position()?;
-        let end = start + size as u64;
+        let end = start + u64::from(size);
         while current < end {
             let (desc_tag, desc_size) = read_desc(reader)?;
             match desc_tag {
@@ -357,7 +362,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for ESDescriptor {
                     sl_config = Some(SLConfigDescriptor::read_desc(reader, desc_size)?);
                 }
                 _ => {
-                    skip_bytes(reader, desc_size as u64)?;
+                    skip_bytes(reader, u64::from(desc_size))?;
                 }
             }
             current = reader.stream_position()?;
@@ -439,7 +444,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for DecoderConfigDescriptor {
         let mut dec_specific = None;
 
         let mut current = reader.stream_position()?;
-        let end = start + size as u64;
+        let end = start + u64::from(size);
         while current < end {
             let (desc_tag, desc_size) = read_desc(reader)?;
             match desc_tag {
@@ -447,7 +452,7 @@ impl<R: Read + Seek> ReadDesc<&mut R> for DecoderConfigDescriptor {
                     dec_specific = Some(DecoderSpecificDescriptor::read_desc(reader, desc_size)?);
                 }
                 _ => {
-                    skip_bytes(reader, desc_size as u64)?;
+                    skip_bytes(reader, u64::from(desc_size))?;
                 }
             }
             current = reader.stream_position()?;
@@ -492,9 +497,9 @@ pub struct DecoderSpecificDescriptor {
 impl DecoderSpecificDescriptor {
     pub fn new(config: &AacConfig) -> Self {
         Self {
-            profile: config.profile as u8,
-            freq_index: config.freq_index as u8,
-            chan_conf: config.chan_conf as u8,
+            profile: u8::from(config.profile),
+            freq_index: u8::from(config.freq_index),
+            chan_conf: u8::from(config.chan_conf),
         }
     }
 }
@@ -524,17 +529,17 @@ fn get_chan_conf<R: Read + Seek>(
     freq_index: u8,
     extended_profile: bool,
 ) -> Result<u8> {
-    let chan_conf;
-    if freq_index == 15 {
+    let chan_conf = if freq_index == 15 {
         // Skip the 24 bit sample rate
         let sample_rate = reader.read_u24::<BigEndian>()?;
-        chan_conf = ((sample_rate >> 4) & 0x0F) as u8;
+        let [.., low_byte] = (sample_rate >> 4).to_be_bytes();
+        low_byte & 0x0F
     } else if extended_profile {
         let byte_c = reader.read_u8()?;
-        chan_conf = (byte_b & 1) | (byte_c & 0xE0);
+        (byte_b & 1) | (byte_c & 0xE0)
     } else {
-        chan_conf = (byte_b >> 3) & 0x0F;
-    }
+        (byte_b >> 3) & 0x0F
+    };
 
     Ok(chan_conf)
 }
@@ -545,14 +550,14 @@ impl<R: Read + Seek> ReadDesc<&mut R> for DecoderSpecificDescriptor {
         let byte_b = reader.read_u8()?;
         let profile = get_audio_object_type(byte_a, byte_b);
         let freq_index;
-        let chan_conf;
-        if profile > 31 {
+
+        let chan_conf = if profile > 31 {
             freq_index = (byte_b >> 1) & 0x0F;
-            chan_conf = get_chan_conf(reader, byte_b, freq_index, true)?;
+            get_chan_conf(reader, byte_b, freq_index, true)?
         } else {
             freq_index = ((byte_a & 0x07) << 1) + (byte_b >> 7);
-            chan_conf = get_chan_conf(reader, byte_b, freq_index, false)?;
-        }
+            get_chan_conf(reader, byte_b, freq_index, false)?
+        };
 
         Ok(DecoderSpecificDescriptor {
             profile,
@@ -618,6 +623,20 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn test_mp4a_samplerate_above_16_bits() {
+        // As ffmpeg does, rates the 16.16 field cannot hold are written as 0
+        // instead of truncated (96000 used to become 30464).
+        let config = |freq_index| AacConfig {
+            freq_index,
+            ..AacConfig::default()
+        };
+        let mp4a = Mp4aBox::new(&config(crate::SampleFreqIndex::Freq96000));
+        assert_eq!(mp4a.samplerate.value(), 0);
+        let mp4a = Mp4aBox::new(&config(crate::SampleFreqIndex::Freq48000));
+        assert_eq!(mp4a.samplerate.value(), 48000);
+    }
+
+    #[test]
     fn test_mp4a() {
         let src_box = Mp4aBox {
             data_reference_index: 1,
@@ -648,7 +667,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -670,7 +689,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

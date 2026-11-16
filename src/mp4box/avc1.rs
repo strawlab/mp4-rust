@@ -2,7 +2,11 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    AvcConfig, BoxHeader, BoxType, Error, FixedPointU16, HEADER_SIZE, Mp4Box, ReadBox, Result,
+    WriteBox, box_start, skip_bytes, skip_bytes_to, value_u32, write_zeros,
+};
+use crate::num::{narrow, to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Avc1Box {
@@ -36,6 +40,7 @@ impl Default for Avc1Box {
 }
 
 impl Avc1Box {
+    #[must_use]
     pub fn new(config: &AvcConfig) -> Self {
         Avc1Box {
             data_reference_index: 1,
@@ -49,10 +54,12 @@ impl Avc1Box {
         }
     }
 
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::Avc1Box
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         HEADER_SIZE + 8 + 70 + self.avcc.box_size()
     }
@@ -68,7 +75,7 @@ impl Mp4Box for Avc1Box {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -107,13 +114,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for Avc1Box {
             if current >= end {
                 return Err(Error::InvalidData("avcc not found"));
             }
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "avc1 box contains a box with a larger size than it",
-                ));
-            }
             if name == BoxType::AvcCBox {
                 let avcc = AvcCBox::read_box(reader, s)?;
 
@@ -129,9 +131,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for Avc1Box {
                     depth,
                     avcc,
                 });
-            } else {
-                skip_bytes_to(reader, current + s)?;
             }
+            skip_bytes_to(reader, current + s)?;
         }
     }
 }
@@ -202,8 +203,8 @@ pub struct AvcCHighProfileExt {
 impl AvcCHighProfileExt {
     fn size(&self) -> u64 {
         let mut size = 4;
-        for sps_ext in self.sequence_parameter_set_exts.iter() {
-            size += sps_ext.size() as u64;
+        for sps_ext in &self.sequence_parameter_set_exts {
+            size += usize_to_u64(sps_ext.size());
         }
         size
     }
@@ -220,6 +221,7 @@ impl AvcCBox {
     ///
     /// For profiles which need it, the [`AvcCHighProfileExt`] is filled from
     /// the SPS. If the SPS cannot be parsed, it is left out.
+    #[must_use]
     pub fn new(sps: &[u8], pps: &[u8]) -> Self {
         let high_profile_ext = if has_high_profile_ext(sps[1]) {
             parse_sps_format(sps).map(|format| AvcCHighProfileExt {
@@ -289,9 +291,9 @@ fn parse_sps_format(sps: &[u8]) -> Option<SpsFormat> {
         return None;
     }
     Some(SpsFormat {
-        chroma_format_idc: chroma_format_idc as u8,
-        bit_depth_luma_minus8: bit_depth_luma_minus8 as u8,
-        bit_depth_chroma_minus8: bit_depth_chroma_minus8 as u8,
+        chroma_format_idc: u8::try_from(chroma_format_idc).ok()?,
+        bit_depth_luma_minus8: u8::try_from(bit_depth_luma_minus8).ok()?,
+        bit_depth_chroma_minus8: u8::try_from(bit_depth_chroma_minus8).ok()?,
     })
 }
 
@@ -341,7 +343,7 @@ impl<'a> BitReader<'a> {
         for _ in 0..leading_zeros {
             value = (value << 1) | u64::from(self.read_bit()?);
         }
-        std::convert::TryFrom::try_from(value - 1).ok()
+        TryFrom::try_from(value - 1).ok()
     }
 }
 
@@ -352,11 +354,11 @@ impl Mp4Box for AvcCBox {
 
     fn box_size(&self) -> u64 {
         let mut size = HEADER_SIZE + 7;
-        for sps in self.sequence_parameter_sets.iter() {
-            size += sps.size() as u64;
+        for sps in &self.sequence_parameter_sets {
+            size += usize_to_u64(sps.size());
         }
-        for pps in self.picture_parameter_sets.iter() {
-            size += pps.size() as u64;
+        for pps in &self.picture_parameter_sets {
+            size += usize_to_u64(pps.size());
         }
         if let Some(ext) = &self.high_profile_ext {
             size += ext.size();
@@ -365,7 +367,7 @@ impl Mp4Box for AvcCBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -384,13 +386,13 @@ impl<R: Read + Seek> ReadBox<&mut R> for AvcCBox {
         let avc_level_indication = reader.read_u8()?;
         let length_size_minus_one = reader.read_u8()? & 0x3;
         let num_of_spss = reader.read_u8()? & 0x1F;
-        let mut sequence_parameter_sets = Vec::with_capacity(num_of_spss as usize);
+        let mut sequence_parameter_sets = Vec::with_capacity(to_usize(num_of_spss));
         for _ in 0..num_of_spss {
             let nal_unit = NalUnit::read(reader)?;
             sequence_parameter_sets.push(nal_unit);
         }
         let num_of_ppss = reader.read_u8()?;
-        let mut picture_parameter_sets = Vec::with_capacity(num_of_ppss as usize);
+        let mut picture_parameter_sets = Vec::with_capacity(to_usize(num_of_ppss));
         for _ in 0..num_of_ppss {
             let nal_unit = NalUnit::read(reader)?;
             picture_parameter_sets.push(nal_unit);
@@ -405,7 +407,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for AvcCBox {
             let bit_depth_luma_minus8 = reader.read_u8()? & 0x7;
             let bit_depth_chroma_minus8 = reader.read_u8()? & 0x7;
             let num_of_sps_exts = reader.read_u8()?;
-            let mut sequence_parameter_set_exts = Vec::with_capacity(num_of_sps_exts as usize);
+            let mut sequence_parameter_set_exts = Vec::with_capacity(to_usize(num_of_sps_exts));
             for _ in 0..num_of_sps_exts {
                 sequence_parameter_set_exts.push(NalUnit::read(reader)?);
             }
@@ -444,20 +446,31 @@ impl<W: Write> WriteBox<&mut W> for AvcCBox {
         writer.write_u8(self.profile_compatibility)?;
         writer.write_u8(self.avc_level_indication)?;
         writer.write_u8((self.length_size_minus_one & 0x3) | 0xFC)?;
-        writer.write_u8(self.sequence_parameter_sets.len() as u8 | 0xE0)?;
-        for sps in self.sequence_parameter_sets.iter() {
+        // numOfSequenceParameterSets is 5 bits wide.
+        let num_of_spss: u8 = narrow(self.sequence_parameter_sets.len(), "too many SPS")?;
+        if num_of_spss > 0x1F {
+            return Err(Error::InvalidData("too many SPS"));
+        }
+        writer.write_u8(num_of_spss | 0xE0)?;
+        for sps in &self.sequence_parameter_sets {
             sps.write(writer)?;
         }
-        writer.write_u8(self.picture_parameter_sets.len() as u8)?;
-        for pps in self.picture_parameter_sets.iter() {
+        writer.write_u8(narrow(
+            self.picture_parameter_sets.len(),
+            "too many entries for a u8 count",
+        )?)?;
+        for pps in &self.picture_parameter_sets {
             pps.write(writer)?;
         }
         if let Some(ext) = &self.high_profile_ext {
             writer.write_u8(ext.chroma_format | 0xFC)?;
             writer.write_u8(ext.bit_depth_luma_minus8 | 0xF8)?;
             writer.write_u8(ext.bit_depth_chroma_minus8 | 0xF8)?;
-            writer.write_u8(ext.sequence_parameter_set_exts.len() as u8)?;
-            for sps_ext in ext.sequence_parameter_set_exts.iter() {
+            writer.write_u8(narrow(
+                ext.sequence_parameter_set_exts.len(),
+                "too many entries for a u8 count",
+            )?)?;
+            for sps_ext in &ext.sequence_parameter_set_exts {
                 sps_ext.write(writer)?;
             }
         }
@@ -484,16 +497,16 @@ impl NalUnit {
     }
 
     fn read<R: Read + Seek>(reader: &mut R) -> Result<Self> {
-        let length = reader.read_u16::<BigEndian>()? as usize;
+        let length = usize::from(reader.read_u16::<BigEndian>()?);
         let mut bytes = vec![0u8; length];
         reader.read_exact(&mut bytes)?;
         Ok(NalUnit { bytes })
     }
 
     fn write<W: Write>(&self, writer: &mut W) -> Result<u64> {
-        writer.write_u16::<BigEndian>(self.bytes.len() as u16)?;
+        writer.write_u16::<BigEndian>(narrow(self.bytes.len(), "too long for a u16 length")?)?;
         writer.write_all(&self.bytes)?;
-        Ok(self.size() as u64)
+        Ok(usize_to_u64(self.size()))
     }
 }
 
@@ -538,7 +551,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -554,11 +567,11 @@ mod tests {
         0x67, 0x64, 0x00, 0x0D, 0xAC, 0xD9, 0x41, 0x41, 0xFA, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10,
         0x00, 0x00, 0x03, 0x03, 0x20, 0xF1, 0x42, 0x99, 0x60,
     ];
-    /// High 4:4:4 Predictive: ue(0) id, ue(3) chroma_format_idc,
-    /// separate_colour_plane_flag 0, ue(0), ue(0).
+    /// High 4:4:4 Predictive: ue(0) id, ue(3) `chroma_format_idc`,
+    /// `separate_colour_plane_flag` 0, ue(0), ue(0).
     const SPS_444: [u8; 6] = [0x67, 244, 0x00, 0x1F, 0b1001_0001, 0b1000_0000];
     /// High 10 Intra-style monochrome 12 bit: ue(0) id, ue(0)
-    /// chroma_format_idc, ue(4), ue(4).
+    /// `chroma_format_idc`, ue(4), ue(4).
     const SPS_MONO12: [u8; 6] = [0x67, 110, 0x00, 0x1F, 0b1100_1010, 0b0101_0000];
     /// Baseline: no format fields, and no avcC extension.
     const SPS_BASELINE: [u8; 5] = [0x67, 66, 0xC0, 0x1E, 0b1000_0000];
@@ -610,7 +623,7 @@ mod tests {
     fn roundtrip(src_box: &AvcCBox) -> (Vec<u8>, AvcCBox) {
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
         assert_eq!(header.name, BoxType::AvcCBox);
@@ -636,7 +649,7 @@ mod tests {
         let src_box = AvcCBox::new(&SPS_HIGH, &[0x68, 0xCE, 0x38, 0x80]);
         assert_eq!(src_box.length_size_minus_one, 3);
         let (buf, dst_box) = roundtrip(&src_box);
-        assert_eq!(buf[HEADER_SIZE as usize + 4], 0xFF);
+        assert_eq!(buf[usize::try_from(HEADER_SIZE).unwrap() + 4], 0xFF);
         assert_eq!(dst_box.length_size_minus_one, 3);
     }
 

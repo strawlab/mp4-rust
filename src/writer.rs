@@ -1,9 +1,12 @@
+use crate::num::{narrow, to_usize};
 use byteorder::{BigEndian, WriteBytesExt};
 use std::io::{Seek, SeekFrom, Write};
 
-use crate::mp4box::*;
 use crate::track::Mp4TrackWriter;
-use crate::*;
+use crate::{
+    BoxHeader, BoxType, EditListEntry, Error, FourCC, FtypBox, HEADER_SIZE, MoovBox, Mp4Sample,
+    Result, TrackConfig, WriteBox,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mp4Config {
@@ -26,7 +29,7 @@ impl<W> Mp4Writer<W> {
     /// Consume self, returning the inner writer.
     ///
     /// This can be useful to recover the inner writer after completion in case
-    /// it's owned by the [Mp4Writer] instance.
+    /// it's owned by the [`Mp4Writer`] instance.
     ///
     /// # Examples
     ///
@@ -86,8 +89,11 @@ impl<W: Write + Seek> Mp4Writer<W> {
     }
 
     pub fn add_track(&mut self, config: &TrackConfig) -> Result<()> {
-        let track_id = self.tracks.len() as u32 + 1;
-        let track = Mp4TrackWriter::new(track_id, config)?;
+        if config.timescale == 0 {
+            return Err(Error::InvalidData("track timescale must not be 0"));
+        }
+        let track_id = narrow::<u32, _>(self.tracks.len(), "too many tracks")? + 1;
+        let track = Mp4TrackWriter::new(track_id, config);
         self.tracks.push(track);
         Ok(())
     }
@@ -101,7 +107,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             return Err(Error::TrakNotFound(track_id));
         }
 
-        if let Some(track) = self.tracks.get_mut(track_id as usize - 1) {
+        if let Some(track) = self.tracks.get_mut(to_usize(track_id) - 1) {
             track.set_edit_list(edit_list);
             Ok(())
         } else {
@@ -120,7 +126,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             return Err(Error::TrakNotFound(track_id));
         }
 
-        let track_dur = if let Some(ref mut track) = self.tracks.get_mut(track_id as usize - 1) {
+        let track_dur = if let Some(ref mut track) = self.tracks.get_mut(to_usize(track_id) - 1) {
             track.write_sample(&mut self.writer, sample, self.timescale)?
         } else {
             return Err(Error::TrakNotFound(track_id));
@@ -134,14 +140,15 @@ impl<W: Write + Seek> Mp4Writer<W> {
     fn update_mdat_size(&mut self) -> Result<()> {
         let mdat_end = self.writer.stream_position()?;
         let mdat_size = mdat_end - self.mdat_pos;
-        if mdat_size > std::u32::MAX as u64 {
+        if mdat_size > u64::from(u32::MAX) {
             self.writer.seek(SeekFrom::Start(self.mdat_pos))?;
             self.writer.write_u32::<BigEndian>(1)?;
             self.writer.seek(SeekFrom::Start(self.mdat_pos + 8))?;
             self.writer.write_u64::<BigEndian>(mdat_size)?;
         } else {
             self.writer.seek(SeekFrom::Start(self.mdat_pos))?;
-            self.writer.write_u32::<BigEndian>(mdat_size as u32)?;
+            self.writer
+                .write_u32::<BigEndian>(narrow(mdat_size, "mdat size")?)?;
         }
         self.writer.seek(SeekFrom::Start(mdat_end))?;
         Ok(())
@@ -150,7 +157,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
     pub fn write_end(&mut self) -> Result<()> {
         let mut moov = MoovBox::default();
 
-        for track in self.tracks.iter_mut() {
+        for track in &mut self.tracks {
             moov.traks
                 .push(track.write_end(&mut self.writer, self.timescale)?);
         }
@@ -158,8 +165,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
 
         moov.mvhd.timescale = self.timescale;
         moov.mvhd.duration = self.duration;
-        if moov.mvhd.duration > (u32::MAX as u64) {
-            moov.mvhd.version = 1
+        if moov.mvhd.duration > u64::from(u32::MAX) {
+            moov.mvhd.version = 1;
         }
         moov.write_box(&mut self.writer)?;
         Ok(())

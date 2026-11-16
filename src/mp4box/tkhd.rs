@@ -2,12 +2,25 @@ use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, FixedPointU8, FixedPointU16, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box,
+    ReadBox, Result, WriteBox, box_start, read_box_header_ext, skip_bytes_to, value_u8, value_u32,
+    write_box_header_ext,
+};
+use crate::num::narrow;
 
-pub enum TrackFlag {
-    TrackEnabled = 0x000001,
+pub(crate) enum TrackFlag {
+    TrackEnabled = 0x00_0001,
     // TrackInMovie = 0x000002,
     // TrackInPreview = 0x000004,
+}
+
+impl From<TrackFlag> for u32 {
+    fn from(flag: TrackFlag) -> u32 {
+        #[expect(clippy::as_conversions, reason = "fieldless enum discriminant")]
+        let value = flag as u32;
+        value
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,7 +49,7 @@ impl Default for TkhdBox {
     fn default() -> Self {
         TkhdBox {
             version: 0,
-            flags: TrackFlag::TrackEnabled as u32,
+            flags: u32::from(TrackFlag::TrackEnabled),
             creation_time: 0,
             modification_time: 0,
             track_id: 0,
@@ -78,24 +91,26 @@ impl Default for Matrix {
     fn default() -> Self {
         Self {
             // unity matrix according to ISO/IEC 14496-12:2005(E)
-            a: 0x00010000,
+            a: 0x0001_0000,
             b: 0,
             u: 0,
             c: 0,
-            d: 0x00010000,
+            d: 0x0001_0000,
             v: 0,
             x: 0,
             y: 0,
-            w: 0x40000000,
+            w: 0x4000_0000,
         }
     }
 }
 
 impl TkhdBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::TkhdBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
         if self.version == 1 {
@@ -126,7 +141,7 @@ impl Mp4Box for TkhdBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -161,11 +176,11 @@ impl<R: Read + Seek> ReadBox<&mut R> for TkhdBox {
             )
         } else if version == 0 {
             (
-                reader.read_u32::<BigEndian>()? as u64,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
+                u64::from(reader.read_u32::<BigEndian>()?),
                 reader.read_u32::<BigEndian>()?,
                 reader.read_u32::<BigEndian>()?,
-                reader.read_u32::<BigEndian>()? as u64,
+                u64::from(reader.read_u32::<BigEndian>()?),
             )
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
@@ -224,11 +239,18 @@ impl<W: Write> WriteBox<&mut W> for TkhdBox {
             writer.write_u32::<BigEndian>(0)?; // reserved
             writer.write_u64::<BigEndian>(self.duration)?;
         } else if self.version == 0 {
-            writer.write_u32::<BigEndian>(self.creation_time as u32)?;
-            writer.write_u32::<BigEndian>(self.modification_time as u32)?;
+            writer.write_u32::<BigEndian>(narrow(
+                self.creation_time,
+                "tkhd creation_time needs version 1",
+            )?)?;
+            writer.write_u32::<BigEndian>(narrow(
+                self.modification_time,
+                "tkhd modification_time needs version 1",
+            )?)?;
             writer.write_u32::<BigEndian>(self.track_id)?;
             writer.write_u32::<BigEndian>(0)?; // reserved
-            writer.write_u32::<BigEndian>(self.duration as u32)?;
+            writer
+                .write_u32::<BigEndian>(narrow(self.duration, "tkhd duration needs version 1")?)?;
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
         }
@@ -267,11 +289,11 @@ mod tests {
     fn test_tkhd32() {
         let src_box = TkhdBox {
             version: 0,
-            flags: TrackFlag::TrackEnabled as u32,
+            flags: u32::from(TrackFlag::TrackEnabled),
             creation_time: 100,
             modification_time: 200,
             track_id: 1,
-            duration: 634634,
+            duration: 634_634,
             layer: 0,
             alternate_group: 0,
             volume: FixedPointU8::new(1),
@@ -281,7 +303,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -296,11 +318,11 @@ mod tests {
     fn test_tkhd64() {
         let src_box = TkhdBox {
             version: 1,
-            flags: TrackFlag::TrackEnabled as u32,
+            flags: u32::from(TrackFlag::TrackEnabled),
             creation_time: 100,
             modification_time: 200,
             track_id: 1,
-            duration: 634634,
+            duration: 634_634,
             layer: 0,
             alternate_group: 0,
             volume: FixedPointU8::new(1),
@@ -310,7 +332,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

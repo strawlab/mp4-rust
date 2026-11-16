@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use std::convert::TryFrom;
 use std::fmt;
 
-use crate::mp4box::*;
-use crate::*;
+use crate::mp4box::BoxType;
+use crate::{Error, Result};
 
 pub use bytes::Bytes;
 pub use num_rational::Ratio;
@@ -13,18 +13,24 @@ pub use num_rational::Ratio;
 pub struct FixedPointU8(Ratio<u16>);
 
 impl FixedPointU8 {
+    #[must_use]
     pub fn new(val: u8) -> Self {
-        Self(Ratio::new_raw(val as u16 * 0x100, 0x100))
+        Self(Ratio::new_raw(u16::from(val) * 0x100, 0x100))
     }
 
+    #[must_use]
     pub fn new_raw(val: u16) -> Self {
         Self(Ratio::new_raw(val, 0x100))
     }
 
+    #[must_use]
     pub fn value(&self) -> u8 {
-        self.0.to_integer() as u8
+        // The denominator is always 2^(bits/2), so the integer part fits
+        // (rounded toward zero).
+        u8::try_from(self.0.to_integer()).unwrap_or_default()
     }
 
+    #[must_use]
     pub fn raw_value(&self) -> u16 {
         *self.0.numer()
     }
@@ -34,18 +40,24 @@ impl FixedPointU8 {
 pub struct FixedPointI8(Ratio<i16>);
 
 impl FixedPointI8 {
+    #[must_use]
     pub fn new(val: i8) -> Self {
-        Self(Ratio::new_raw(val as i16 * 0x100, 0x100))
+        Self(Ratio::new_raw(i16::from(val) * 0x100, 0x100))
     }
 
+    #[must_use]
     pub fn new_raw(val: i16) -> Self {
         Self(Ratio::new_raw(val, 0x100))
     }
 
+    #[must_use]
     pub fn value(&self) -> i8 {
-        self.0.to_integer() as i8
+        // The denominator is always 2^(bits/2), so the integer part fits
+        // (rounded toward zero).
+        i8::try_from(self.0.to_integer()).unwrap_or_default()
     }
 
+    #[must_use]
     pub fn raw_value(&self) -> i16 {
         *self.0.numer()
     }
@@ -55,32 +67,38 @@ impl FixedPointI8 {
 pub struct FixedPointU16(Ratio<u32>);
 
 impl FixedPointU16 {
+    #[must_use]
     pub fn new(val: u16) -> Self {
-        Self(Ratio::new_raw(val as u32 * 0x10000, 0x10000))
+        Self(Ratio::new_raw(u32::from(val) * 0x10000, 0x10000))
     }
 
+    #[must_use]
     pub fn new_raw(val: u32) -> Self {
         Self(Ratio::new_raw(val, 0x10000))
     }
 
+    #[must_use]
     pub fn value(&self) -> u16 {
-        self.0.to_integer() as u16
+        // The denominator is always 2^(bits/2), so the integer part fits
+        // (rounded toward zero).
+        u16::try_from(self.0.to_integer()).unwrap_or_default()
     }
 
+    #[must_use]
     pub fn raw_value(&self) -> u32 {
         *self.0.numer()
     }
 }
 
 impl fmt::Debug for BoxType {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let fourcc: FourCC = From::from(*self);
         write!(f, "{fourcc}")
     }
 }
 
 impl fmt::Display for BoxType {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let fourcc: FourCC = From::from(*self);
         write!(f, "{fourcc}")
     }
@@ -139,7 +157,7 @@ impl From<BoxType> for FourCC {
 }
 
 impl fmt::Debug for FourCC {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let code: u32 = self.into();
         let string = String::from_utf8_lossy(&self.value[..]);
         write!(f, "{string} / {code:#010X}")
@@ -147,7 +165,7 @@ impl fmt::Debug for FourCC {
 }
 
 impl fmt::Display for FourCC {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", String::from_utf8_lossy(&self.value[..]))
     }
 }
@@ -157,13 +175,13 @@ const DISPLAY_TYPE_AUDIO: &str = "Audio";
 const DISPLAY_TYPE_SUBTITLE: &str = "Subtitle";
 
 const HANDLER_TYPE_VIDEO: &str = "vide";
-const HANDLER_TYPE_VIDEO_FOURCC: [u8; 4] = [b'v', b'i', b'd', b'e'];
+const HANDLER_TYPE_VIDEO_FOURCC: [u8; 4] = *b"vide";
 
 const HANDLER_TYPE_AUDIO: &str = "soun";
-const HANDLER_TYPE_AUDIO_FOURCC: [u8; 4] = [b's', b'o', b'u', b'n'];
+const HANDLER_TYPE_AUDIO_FOURCC: [u8; 4] = *b"soun";
 
 const HANDLER_TYPE_SUBTITLE: &str = "sbtl";
-const HANDLER_TYPE_SUBTITLE_FOURCC: [u8; 4] = [b's', b'b', b't', b'l'];
+const HANDLER_TYPE_SUBTITLE_FOURCC: [u8; 4] = *b"sbtl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackType {
@@ -173,7 +191,7 @@ pub enum TrackType {
 }
 
 impl fmt::Display for TrackType {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
             TrackType::Video => DISPLAY_TYPE_VIDEO,
             TrackType::Audio => DISPLAY_TYPE_AUDIO,
@@ -233,7 +251,7 @@ pub enum MediaType {
 }
 
 impl fmt::Display for MediaType {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s: &str = self.into();
         write!(f, "{s}")
     }
@@ -304,7 +322,7 @@ impl TryFrom<(u8, u8)> for AvcProfile {
 }
 
 impl fmt::Display for AvcProfile {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let profile = match self {
             AvcProfile::AvcConstrainedBaseline => "Constrained Baseline",
             AvcProfile::AvcBaseline => "Baseline",
@@ -414,7 +432,7 @@ impl TryFrom<u8> for AudioObjectType {
 }
 
 impl fmt::Display for AudioObjectType {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let type_str = match self {
             AudioObjectType::AacMain => "AAC Main",
             AudioObjectType::AacLowComplexity => "LC",
@@ -503,6 +521,7 @@ impl TryFrom<u8> for SampleFreqIndex {
 }
 
 impl SampleFreqIndex {
+    #[must_use]
     pub fn freq(&self) -> u32 {
         match *self {
             SampleFreqIndex::Freq96000 => 96000,
@@ -550,7 +569,7 @@ impl TryFrom<u8> for ChannelConfig {
 }
 
 impl fmt::Display for ChannelConfig {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
             ChannelConfig::Mono => "mono",
             ChannelConfig::Stereo => "stereo",
@@ -635,7 +654,7 @@ impl PartialEq for Mp4Sample {
 }
 
 impl fmt::Display for Mp4Sample {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "start_time {}, duration {}, rendering_offset {}, is_sync {}, length {}",
@@ -648,38 +667,33 @@ impl fmt::Display for Mp4Sample {
     }
 }
 
+#[must_use]
 pub fn creation_time(creation_time: u64) -> u64 {
     // convert from MP4 epoch (1904-01-01) to Unix epoch (1970-01-01)
-    if creation_time >= 2082844800 {
-        creation_time - 2082844800
+    if creation_time >= 2_082_844_800 {
+        creation_time - 2_082_844_800
     } else {
         creation_time
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub enum DataType {
-    Binary = 0x000000,
-    Text = 0x000001,
-    Image = 0x00000D,
-    TempoCpil = 0x000015,
-}
-
-#[allow(clippy::derivable_impls)]
-impl std::default::Default for DataType {
-    fn default() -> Self {
-        DataType::Binary
-    }
+    #[default]
+    Binary = 0x00_0000,
+    Text = 0x00_0001,
+    Image = 0x00_000D,
+    TempoCpil = 0x00_0015,
 }
 
 impl TryFrom<u32> for DataType {
     type Error = Error;
     fn try_from(value: u32) -> Result<DataType> {
         match value {
-            0x000000 => Ok(DataType::Binary),
-            0x000001 => Ok(DataType::Text),
-            0x00000D => Ok(DataType::Image),
-            0x000015 => Ok(DataType::TempoCpil),
+            0x00_0000 => Ok(DataType::Binary),
+            0x00_0001 => Ok(DataType::Text),
+            0x00_000D => Ok(DataType::Image),
+            0x00_0015 => Ok(DataType::TempoCpil),
             _ => Err(Error::InvalidData("invalid data type")),
         }
     }
@@ -695,17 +709,17 @@ pub enum MetadataKey {
 
 pub trait Metadata<'a> {
     /// The video's title
-    fn title(&self) -> Option<Cow<str>>;
+    fn title(&self) -> Option<Cow<'_, str>>;
     /// The video's release year
     fn year(&self) -> Option<u32>;
     /// The video's poster (cover art)
     fn poster(&self) -> Option<&[u8]>;
     /// The video's summary
-    fn summary(&self) -> Option<Cow<str>>;
+    fn summary(&self) -> Option<Cow<'_, str>>;
 }
 
 impl<'a, T: Metadata<'a>> Metadata<'a> for &'a T {
-    fn title(&self) -> Option<Cow<str>> {
+    fn title(&self) -> Option<Cow<'_, str>> {
         (**self).title()
     }
 
@@ -717,25 +731,45 @@ impl<'a, T: Metadata<'a>> Metadata<'a> for &'a T {
         (**self).poster()
     }
 
-    fn summary(&self) -> Option<Cow<str>> {
+    fn summary(&self) -> Option<Cow<'_, str>> {
         (**self).summary()
     }
 }
 
 impl<'a, T: Metadata<'a>> Metadata<'a> for Option<T> {
-    fn title(&self) -> Option<Cow<str>> {
-        self.as_ref().and_then(|t| t.title())
+    fn title(&self) -> Option<Cow<'_, str>> {
+        self.as_ref().and_then(Metadata::title)
     }
 
     fn year(&self) -> Option<u32> {
-        self.as_ref().and_then(|t| t.year())
+        self.as_ref().and_then(Metadata::year)
     }
 
     fn poster(&self) -> Option<&[u8]> {
         self.as_ref().and_then(|t| t.poster())
     }
 
-    fn summary(&self) -> Option<Cow<str>> {
-        self.as_ref().and_then(|t| t.summary())
+    fn summary(&self) -> Option<Cow<'_, str>> {
+        self.as_ref().and_then(Metadata::summary)
     }
+}
+
+/// Fieldless enums to their discriminants, as written to files.
+macro_rules! discriminant_into {
+    ($($enum:ty => $int:ty),*) => {
+        $(
+            impl From<$enum> for $int {
+                fn from(value: $enum) -> $int {
+                    value as $int
+                }
+            }
+        )*
+    };
+}
+
+discriminant_into! {
+    AudioObjectType => u8,
+    SampleFreqIndex => u8,
+    ChannelConfig => u8,
+    DataType => u32
 }

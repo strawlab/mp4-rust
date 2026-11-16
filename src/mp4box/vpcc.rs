@@ -1,5 +1,9 @@
-use crate::mp4box::*;
 use crate::Mp4Box;
+use crate::mp4box::{
+    BigEndian, BoxHeader, BoxType, HEADER_EXT_SIZE, HEADER_SIZE, Read, ReadBox, ReadBytesExt,
+    Result, Seek, Write, WriteBox, WriteBytesExt, box_start, read_box_header_ext, skip_bytes_to,
+    write_box_header_ext,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -32,7 +36,7 @@ impl Mp4Box for VpccBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -85,7 +89,7 @@ impl<W: Write> WriteBox<&mut W> for VpccBox {
         writer.write_u8(
             (self.bit_depth << 4)
                 | (self.chroma_subsampling << 1)
-                | (self.video_full_range_flag as u8),
+                | u8::from(self.video_full_range_flag),
         )?;
         writer.write_u8(self.color_primaries)?;
         writer.write_u8(self.transfer_characteristics)?;
@@ -119,7 +123,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

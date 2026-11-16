@@ -1,7 +1,10 @@
 use serde::Serialize;
 use std::io::{Read, Seek, Write};
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start, skip_box,
+    skip_bytes_to,
+};
 use crate::mp4box::{dinf::DinfBox, smhd::SmhdBox, stbl::StblBox, vmhd::VmhdBox};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
@@ -17,10 +20,12 @@ pub struct MinfBox {
 }
 
 impl MinfBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::MinfBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE;
         if let Some(ref vmhd) = self.vmhd {
@@ -45,7 +50,7 @@ impl Mp4Box for MinfBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -67,13 +72,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for MinfBox {
         let end = start + size;
         while current < end {
             // Get box header.
-            let header = BoxHeader::read(reader)?;
+            let header = BoxHeader::read_within(reader, end)?;
             let BoxHeader { name, size: s } = header;
-            if s > size {
-                return Err(Error::InvalidData(
-                    "minf box contains a box with a larger size than it",
-                ));
-            }
 
             match name {
                 BoxType::VmhdBox => {
@@ -97,20 +97,20 @@ impl<R: Read + Seek> ReadBox<&mut R> for MinfBox {
             current = reader.stream_position()?;
         }
 
-        if dinf.is_none() {
+        let Some(dinf) = dinf else {
             return Err(Error::BoxNotFound(BoxType::DinfBox));
-        }
-        if stbl.is_none() {
+        };
+        let Some(stbl) = stbl else {
             return Err(Error::BoxNotFound(BoxType::StblBox));
-        }
+        };
 
         skip_bytes_to(reader, start + size)?;
 
         Ok(MinfBox {
             vmhd,
             smhd,
-            dinf: dinf.unwrap(),
-            stbl: stbl.unwrap(),
+            dinf,
+            stbl,
         })
     }
 }

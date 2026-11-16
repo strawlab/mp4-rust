@@ -3,7 +3,11 @@ use serde::Serialize;
 use std::io::{Read, Seek, Write};
 use std::mem::size_of;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
+use crate::num::{to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct StszBox {
@@ -17,12 +21,14 @@ pub struct StszBox {
 }
 
 impl StszBox {
+    #[must_use]
     pub fn get_type(&self) -> BoxType {
         BoxType::StszBox
     }
 
+    #[must_use]
     pub fn get_size(&self) -> u64 {
-        HEADER_SIZE + HEADER_EXT_SIZE + 8 + (4 * self.sample_sizes.len() as u64)
+        HEADER_SIZE + HEADER_EXT_SIZE + 8 + (4 * usize_to_u64(self.sample_sizes.len()))
     }
 }
 
@@ -36,7 +42,7 @@ impl Mp4Box for StszBox {
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -70,14 +76,14 @@ impl<R: Read + Seek> ReadBox<&mut R> for StszBox {
             if u64::from(sample_count)
                 > size
                     .saturating_sub(header_size)
-                    .saturating_sub(other_size as u64)
-                    / stsz_item_size as u64
+                    .saturating_sub(usize_to_u64(other_size))
+                    / usize_to_u64(stsz_item_size)
             {
                 return Err(Error::InvalidData(
                     "stsz sample_count indicates more values than could fit in the box",
                 ));
             }
-            sample_sizes.reserve(sample_count as usize);
+            sample_sizes.reserve(to_usize(sample_count));
             for _ in 0..sample_count {
                 let sample_number = reader.read_u32::<BigEndian>()?;
                 sample_sizes.push(sample_number);
@@ -106,10 +112,10 @@ impl<W: Write> WriteBox<&mut W> for StszBox {
         writer.write_u32::<BigEndian>(self.sample_size)?;
         writer.write_u32::<BigEndian>(self.sample_count)?;
         if self.sample_size == 0 {
-            if self.sample_count != self.sample_sizes.len() as u32 {
+            if u64::from(self.sample_count) != usize_to_u64(self.sample_sizes.len()) {
                 return Err(Error::InvalidData("sample count out of sync"));
             }
-            for sample_number in self.sample_sizes.iter() {
+            for sample_number in &self.sample_sizes {
                 writer.write_u32::<BigEndian>(*sample_number)?;
             }
         }
@@ -135,7 +141,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -157,7 +163,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

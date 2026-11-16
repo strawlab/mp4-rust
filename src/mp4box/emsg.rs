@@ -1,10 +1,13 @@
-use std::ffi::CStr;
 use std::io::{Read, Seek, Write};
 
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
 use serde::Serialize;
 
-use crate::mp4box::*;
+use crate::mp4box::{
+    BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
+    box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
+};
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct EmsgBox {
@@ -25,8 +28,8 @@ impl EmsgBox {
         HEADER_SIZE + HEADER_EXT_SIZE +
             4 + // id
             Self::time_size(version) +
-            (scheme_id_uri.len() + 1) as u64 +
-            (value.len() as u64 + 1)
+            (usize_to_u64(scheme_id_uri.len()) + 1) +
+            (usize_to_u64(value.len()) + 1)
     }
 
     fn time_size(version: u8) -> u64 {
@@ -45,11 +48,11 @@ impl Mp4Box for EmsgBox {
 
     fn box_size(&self) -> u64 {
         Self::size_without_message(self.version, &self.scheme_id_uri, &self.value)
-            + self.message_data.len() as u64
+            + usize_to_u64(self.message_data.len())
     }
 
     fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self).unwrap())
+        Ok(serde_json::to_string(self)?)
     }
 
     fn summary(&self) -> Result<String> {
@@ -97,10 +100,13 @@ impl<R: Read + Seek> ReadBox<&mut R> for EmsgBox {
             _ => return Err(Error::InvalidData("version must be 0 or 1")),
         };
 
-        let message_size = size - Self::size_without_message(version, &scheme_id_uri, &value);
-        let mut message_data = Vec::with_capacity(message_size as usize);
-        for _ in 0..message_size {
-            message_data.push(reader.read_u8()?);
+        let message_size = size
+            .checked_sub(Self::size_without_message(version, &scheme_id_uri, &value))
+            .ok_or(Error::InvalidData("emsg strings extend beyond the box"))?;
+        let mut message_data = Vec::new();
+        reader.take(message_size).read_to_end(&mut message_data)?;
+        if usize_to_u64(message_data.len()) != message_size {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
 
         skip_bytes_to(reader, start + size)?;
@@ -131,13 +137,19 @@ impl<W: Write> WriteBox<&mut W> for EmsgBox {
                 write_null_terminated_str(writer, &self.scheme_id_uri)?;
                 write_null_terminated_str(writer, &self.value)?;
                 writer.write_u32::<BigEndian>(self.timescale)?;
-                writer.write_u32::<BigEndian>(self.presentation_time_delta.unwrap())?;
+                let presentation_time_delta = self.presentation_time_delta.ok_or(
+                    Error::InvalidData("version 0 emsg box without presentation_time_delta"),
+                )?;
+                writer.write_u32::<BigEndian>(presentation_time_delta)?;
                 writer.write_u32::<BigEndian>(self.event_duration)?;
                 writer.write_u32::<BigEndian>(self.id)?;
             }
             1 => {
                 writer.write_u32::<BigEndian>(self.timescale)?;
-                writer.write_u64::<BigEndian>(self.presentation_time.unwrap())?;
+                let presentation_time = self.presentation_time.ok_or(Error::InvalidData(
+                    "version 1 emsg box without presentation_time",
+                ))?;
+                writer.write_u64::<BigEndian>(presentation_time)?;
                 writer.write_u32::<BigEndian>(self.event_duration)?;
                 writer.write_u32::<BigEndian>(self.id)?;
                 write_null_terminated_str(writer, &self.scheme_id_uri)?;
@@ -158,16 +170,12 @@ fn read_null_terminated_utf8_string<R: Read + Seek>(reader: &mut R) -> Result<St
     let mut bytes = Vec::new();
     loop {
         let byte = reader.read_u8()?;
-        bytes.push(byte);
         if byte == 0 {
             break;
         }
+        bytes.push(byte);
     }
-    if let Ok(str) = unsafe { CStr::from_bytes_with_nul_unchecked(&bytes) }.to_str() {
-        Ok(str.to_string())
-    } else {
-        Err(Error::InvalidData("invalid utf8"))
-    }
+    String::from_utf8(bytes).map_err(|_| Error::InvalidData("invalid utf8"))
 }
 
 fn write_null_terminated_str<W: Write>(writer: &mut W, string: &str) -> Result<()> {
@@ -202,7 +210,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -229,7 +237,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
