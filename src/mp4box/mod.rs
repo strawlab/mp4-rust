@@ -107,7 +107,7 @@ pub(crate) mod vmhd;
 pub(crate) mod vp09;
 pub(crate) mod vpcc;
 
-pub use avc1::Avc1Box;
+pub use avc1::{Avc1Box, AvcCBox, AvcCHighProfileExt, NalUnit};
 pub use co64::Co64Box;
 pub use cslg::CslgBox;
 pub use ctts::CttsBox;

@@ -174,10 +174,61 @@ pub struct AvcCBox {
     pub length_size_minus_one: u8,
     pub sequence_parameter_sets: Vec<NalUnit>,
     pub picture_parameter_sets: Vec<NalUnit>,
+    /// The fields which follow the picture parameter sets for profiles other
+    /// than Baseline, Main and Extended. `None` if absent.
+    pub high_profile_ext: Option<AvcCHighProfileExt>,
+}
+
+/// The part of an `avcC` box (ISO/IEC 14496-15, 5.3.3.1) which is present
+/// for profiles other than Baseline (66), Main (77) and Extended (88), such
+/// as High (100) and High 4:4:4 Predictive (244).
+///
+/// The first edition of 14496-15 required these fields only for profiles
+/// 100, 110, 122 and 144; later editions, and ffmpeg, write them for every
+/// profile but 66, 77 and 88. Older writers (including this crate before it
+/// wrote them) omit them, so a box read from a file may lack them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct AvcCHighProfileExt {
+    /// `chroma_format_idc` of the SPS: 0 monochrome, 1 4:2:0, 2 4:2:2, 3
+    /// 4:4:4.
+    pub chroma_format: u8,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub sequence_parameter_set_exts: Vec<NalUnit>,
+}
+
+impl AvcCHighProfileExt {
+    fn size(&self) -> u64 {
+        let mut size = 4;
+        for sps_ext in self.sequence_parameter_set_exts.iter() {
+            size += sps_ext.size() as u64;
+        }
+        size
+    }
+}
+
+/// Whether an `avcC` box for `profile_idc` carries an [`AvcCHighProfileExt`].
+fn has_high_profile_ext(profile_idc: u8) -> bool {
+    !matches!(profile_idc, 66 | 77 | 88)
 }
 
 impl AvcCBox {
+    /// An `avcC` box for one SPS and one PPS, each a NAL unit without start
+    /// code.
+    ///
+    /// For profiles which need it, the [`AvcCHighProfileExt`] is filled from
+    /// the SPS. If the SPS cannot be parsed, it is left out.
     pub fn new(sps: &[u8], pps: &[u8]) -> Self {
+        let high_profile_ext = if has_high_profile_ext(sps[1]) {
+            parse_sps_format(sps).map(|format| AvcCHighProfileExt {
+                chroma_format: format.chroma_format_idc,
+                bit_depth_luma_minus8: format.bit_depth_luma_minus8,
+                bit_depth_chroma_minus8: format.bit_depth_chroma_minus8,
+                sequence_parameter_set_exts: vec![],
+            })
+        } else {
+            None
+        };
         Self {
             configuration_version: 1,
             avc_profile_indication: sps[1],
@@ -186,7 +237,109 @@ impl AvcCBox {
             length_size_minus_one: 0xff, // length_size = 4
             sequence_parameter_sets: vec![NalUnit::from(sps)],
             picture_parameter_sets: vec![NalUnit::from(pps)],
+            high_profile_ext,
         }
+    }
+}
+
+/// The sample format declared by an SPS.
+#[derive(Debug, PartialEq, Eq)]
+struct SpsFormat {
+    chroma_format_idc: u8,
+    bit_depth_luma_minus8: u8,
+    bit_depth_chroma_minus8: u8,
+}
+
+/// Profiles whose SPS carries `chroma_format_idc` and the bit depths (H.264
+/// 7.3.2.1.1). In all others they are implied: 4:2:0, 8 bit.
+fn sps_has_format_fields(profile_idc: u8) -> bool {
+    matches!(
+        profile_idc,
+        100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135
+    )
+}
+
+/// Read the sample format from `sps`, a NAL unit without start code. `None`
+/// if it is not an SPS or is truncated.
+fn parse_sps_format(sps: &[u8]) -> Option<SpsFormat> {
+    if sps.len() < 4 || sps[0] & 0x1F != 7 {
+        return None;
+    }
+    let profile_idc = sps[1];
+    if !sps_has_format_fields(profile_idc) {
+        return Some(SpsFormat {
+            chroma_format_idc: 1,
+            bit_depth_luma_minus8: 0,
+            bit_depth_chroma_minus8: 0,
+        });
+    }
+    let rbsp = remove_emulation_prevention(&sps[4..]);
+    let mut bits = BitReader::new(&rbsp);
+    let _seq_parameter_set_id = bits.read_ue()?;
+    let chroma_format_idc = bits.read_ue()?;
+    if chroma_format_idc == 3 {
+        let _separate_colour_plane_flag = bits.read_bit()?;
+    }
+    let bit_depth_luma_minus8 = bits.read_ue()?;
+    let bit_depth_chroma_minus8 = bits.read_ue()?;
+    // The avcC fields are 2 and 3 bits wide.
+    if chroma_format_idc > 3 || bit_depth_luma_minus8 > 7 || bit_depth_chroma_minus8 > 7 {
+        return None;
+    }
+    Some(SpsFormat {
+        chroma_format_idc: chroma_format_idc as u8,
+        bit_depth_luma_minus8: bit_depth_luma_minus8 as u8,
+        bit_depth_chroma_minus8: bit_depth_chroma_minus8 as u8,
+    })
+}
+
+/// Remove the `emulation_prevention_three_byte`s (H.264 7.4.1) from NAL unit
+/// payload `ebsp`.
+fn remove_emulation_prevention(ebsp: &[u8]) -> Vec<u8> {
+    let mut rbsp = Vec::with_capacity(ebsp.len());
+    let mut zeros = 0;
+    for &byte in ebsp {
+        if zeros >= 2 && byte == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        rbsp.push(byte);
+    }
+    rbsp
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn read_bit(&mut self) -> Option<bool> {
+        let byte = *self.data.get(self.pos / 8)?;
+        let bit = (byte >> (7 - self.pos % 8)) & 1;
+        self.pos += 1;
+        Some(bit == 1)
+    }
+
+    /// An unsigned Exp-Golomb code, `ue(v)` (H.264 9.1).
+    fn read_ue(&mut self) -> Option<u32> {
+        let mut leading_zeros = 0;
+        while !self.read_bit()? {
+            leading_zeros += 1;
+            if leading_zeros > 31 {
+                return None;
+            }
+        }
+        let mut value: u64 = 1;
+        for _ in 0..leading_zeros {
+            value = (value << 1) | u64::from(self.read_bit()?);
+        }
+        std::convert::TryFrom::try_from(value - 1).ok()
     }
 }
 
@@ -202,6 +355,9 @@ impl Mp4Box for AvcCBox {
         }
         for pps in self.picture_parameter_sets.iter() {
             size += pps.size() as u64;
+        }
+        if let Some(ext) = &self.high_profile_ext {
+            size += ext.size();
         }
         size
     }
@@ -238,6 +394,29 @@ impl<R: Read + Seek> ReadBox<&mut R> for AvcCBox {
             picture_parameter_sets.push(nal_unit);
         }
 
+        // Older writers omit the extension even where it is required, so read
+        // it only if the box has room for it.
+        let high_profile_ext = if has_high_profile_ext(avc_profile_indication)
+            && reader.stream_position()? + 4 <= start + size
+        {
+            let chroma_format = reader.read_u8()? & 0x3;
+            let bit_depth_luma_minus8 = reader.read_u8()? & 0x7;
+            let bit_depth_chroma_minus8 = reader.read_u8()? & 0x7;
+            let num_of_sps_exts = reader.read_u8()?;
+            let mut sequence_parameter_set_exts = Vec::with_capacity(num_of_sps_exts as usize);
+            for _ in 0..num_of_sps_exts {
+                sequence_parameter_set_exts.push(NalUnit::read(reader)?);
+            }
+            Some(AvcCHighProfileExt {
+                chroma_format,
+                bit_depth_luma_minus8,
+                bit_depth_chroma_minus8,
+                sequence_parameter_set_exts,
+            })
+        } else {
+            None
+        };
+
         skip_bytes_to(reader, start + size)?;
 
         Ok(AvcCBox {
@@ -248,6 +427,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for AvcCBox {
             length_size_minus_one,
             sequence_parameter_sets,
             picture_parameter_sets,
+            high_profile_ext,
         })
     }
 }
@@ -269,6 +449,15 @@ impl<W: Write> WriteBox<&mut W> for AvcCBox {
         writer.write_u8(self.picture_parameter_sets.len() as u8)?;
         for pps in self.picture_parameter_sets.iter() {
             pps.write(writer)?;
+        }
+        if let Some(ext) = &self.high_profile_ext {
+            writer.write_u8(ext.chroma_format | 0xFC)?;
+            writer.write_u8(ext.bit_depth_luma_minus8 | 0xF8)?;
+            writer.write_u8(ext.bit_depth_chroma_minus8 | 0xF8)?;
+            writer.write_u8(ext.sequence_parameter_set_exts.len() as u8)?;
+            for sps_ext in ext.sequence_parameter_set_exts.iter() {
+                sps_ext.write(writer)?;
+            }
         }
         Ok(size)
     }
@@ -337,6 +526,12 @@ mod tests {
                 picture_parameter_sets: vec![NalUnit {
                     bytes: vec![0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0],
                 }],
+                high_profile_ext: Some(AvcCHighProfileExt {
+                    chroma_format: 1,
+                    bit_depth_luma_minus8: 0,
+                    bit_depth_chroma_minus8: 0,
+                    sequence_parameter_set_exts: vec![],
+                }),
             },
         };
         let mut buf = Vec::new();
@@ -350,5 +545,106 @@ mod tests {
 
         let dst_box = Avc1Box::read_box(&mut reader, header.size).unwrap();
         assert_eq!(src_box, dst_box);
+    }
+
+    /// High profile 4:2:0 8 bit, from the box above.
+    const SPS_HIGH: [u8; 24] = [
+        0x67, 0x64, 0x00, 0x0D, 0xAC, 0xD9, 0x41, 0x41, 0xFA, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10,
+        0x00, 0x00, 0x03, 0x03, 0x20, 0xF1, 0x42, 0x99, 0x60,
+    ];
+    /// High 4:4:4 Predictive: ue(0) id, ue(3) chroma_format_idc,
+    /// separate_colour_plane_flag 0, ue(0), ue(0).
+    const SPS_444: [u8; 6] = [0x67, 244, 0x00, 0x1F, 0b1001_0001, 0b1000_0000];
+    /// High 10 Intra-style monochrome 12 bit: ue(0) id, ue(0)
+    /// chroma_format_idc, ue(4), ue(4).
+    const SPS_MONO12: [u8; 6] = [0x67, 110, 0x00, 0x1F, 0b1100_1010, 0b0101_0000];
+    /// Baseline: no format fields, and no avcC extension.
+    const SPS_BASELINE: [u8; 5] = [0x67, 66, 0xC0, 0x1E, 0b1000_0000];
+
+    #[test]
+    fn test_parse_sps_format() {
+        let format = |chroma_format_idc, bit_depth_luma_minus8, bit_depth_chroma_minus8| {
+            Some(SpsFormat {
+                chroma_format_idc,
+                bit_depth_luma_minus8,
+                bit_depth_chroma_minus8,
+            })
+        };
+        assert_eq!(parse_sps_format(&SPS_HIGH), format(1, 0, 0));
+        assert_eq!(parse_sps_format(&SPS_444), format(3, 0, 0));
+        assert_eq!(parse_sps_format(&SPS_MONO12), format(0, 4, 4));
+        assert_eq!(parse_sps_format(&SPS_BASELINE), format(1, 0, 0));
+        // Not an SPS, and truncated.
+        assert_eq!(parse_sps_format(&[0x68, 100, 0, 0x1F, 0x80]), None);
+        assert_eq!(parse_sps_format(&SPS_444[..4]), None);
+    }
+
+    #[test]
+    fn test_remove_emulation_prevention() {
+        assert_eq!(
+            remove_emulation_prevention(&[0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x03, 0x00, 0x03]),
+            [0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x03]
+        );
+    }
+
+    #[test]
+    fn test_avcc_new_extension() {
+        let ext = |sps: &[u8]| AvcCBox::new(sps, &[0x68, 0xCE, 0x38, 0x80]).high_profile_ext;
+        let expected = |chroma_format, bit_depth_luma_minus8, bit_depth_chroma_minus8| {
+            Some(AvcCHighProfileExt {
+                chroma_format,
+                bit_depth_luma_minus8,
+                bit_depth_chroma_minus8,
+                sequence_parameter_set_exts: vec![],
+            })
+        };
+        assert_eq!(ext(&SPS_HIGH), expected(1, 0, 0));
+        assert_eq!(ext(&SPS_444), expected(3, 0, 0));
+        assert_eq!(ext(&SPS_MONO12), expected(0, 4, 4));
+        assert_eq!(ext(&SPS_BASELINE), None);
+    }
+
+    /// Write and read back `src_box`. `AvcCBox::new` stores
+    /// `length_size_minus_one` as 0xFF and reading keeps its low two bits, so
+    /// compare with [`normalized`].
+    fn roundtrip(src_box: &AvcCBox) -> (Vec<u8>, AvcCBox) {
+        let mut buf = Vec::new();
+        src_box.write_box(&mut buf).unwrap();
+        assert_eq!(buf.len(), src_box.box_size() as usize);
+        let mut reader = Cursor::new(&buf);
+        let header = BoxHeader::read(&mut reader).unwrap();
+        assert_eq!(header.name, BoxType::AvcCBox);
+        let dst_box = AvcCBox::read_box(&mut reader, header.size).unwrap();
+        (buf, dst_box)
+    }
+
+    fn normalized(mut avcc: AvcCBox) -> AvcCBox {
+        avcc.length_size_minus_one &= 0x3;
+        avcc
+    }
+
+    #[test]
+    fn test_avcc_444_bytes() {
+        let pps = [0x68, 0xCE, 0x38, 0x80];
+        let src_box = AvcCBox::new(&SPS_444, &pps);
+        let (buf, dst_box) = roundtrip(&src_box);
+        assert_eq!(normalized(src_box), dst_box);
+        // The extension follows the PPS: reserved bits set, chroma_format 3,
+        // 8 bit luma and chroma, no SPS extensions.
+        assert_eq!(buf[buf.len() - 4..], [0xFF, 0xF8, 0xF8, 0x00]);
+    }
+
+    #[test]
+    fn test_avcc_without_extension() {
+        // As written for a High profile stream by older writers: the box ends
+        // after the PPS. It is read, without extension.
+        let mut src_box = AvcCBox::new(&SPS_HIGH, &[0x68, 0xCE, 0x38, 0x80]);
+        src_box.high_profile_ext = None;
+        let (_, dst_box) = roundtrip(&src_box);
+        assert_eq!(normalized(src_box), dst_box);
+
+        let src_box = AvcCBox::new(&SPS_BASELINE, &[0x68, 0xCE, 0x38, 0x80]);
+        let (_, dst_box) = roundtrip(&src_box);
+        assert_eq!(normalized(src_box), dst_box);
     }
 }
