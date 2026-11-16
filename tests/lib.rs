@@ -286,3 +286,63 @@ fn test_read_damaged_sample_tables() {
     data[48] = 1;
     read_everything(data);
 }
+
+/// Variants of `data`: every truncation, and each byte and each 4-byte
+/// word replaced by a few values that make sizes, counts and offsets zero,
+/// small or huge.
+fn damaged_variants(data: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    let truncated = (0..data.len()).map(|len| data[..len].to_vec());
+    let bytes = (0..data.len()).flat_map(move |pos| {
+        [0x00, 0x01, 0x7F, 0x80, 0xFF]
+            .into_iter()
+            .map(move |value| {
+                let mut damaged = data.to_vec();
+                damaged[pos] = value;
+                damaged
+            })
+    });
+    let words = (0..data.len().saturating_sub(3)).flat_map(move |pos| {
+        [0, 1, 0x8000_0000, u32::MAX].into_iter().map(move |value| {
+            let mut damaged = data.to_vec();
+            damaged[pos..pos + 4].copy_from_slice(&value.to_be_bytes());
+            damaged
+        })
+    });
+    truncated.chain(bytes).chain(words)
+}
+
+#[test]
+fn test_read_damaged_files() {
+    for path in [
+        "tests/samples/minimal.mp4",
+        "tests/samples/minimal_init.mp4",
+        "tests/samples/extended_audio_object_type.mp4",
+    ] {
+        let data = fs::read(path).unwrap();
+        for damaged in damaged_variants(&data) {
+            read_everything(damaged);
+        }
+    }
+}
+
+#[test]
+fn test_read_damaged_fragments() {
+    let init = fs::read("tests/samples/minimal_init.mp4").unwrap();
+    let init = Mp4Reader::read_header(std::io::Cursor::new(&init[..]), init.len() as u64).unwrap();
+    let fragment = fs::read("tests/samples/minimal_fragment.m4s").unwrap();
+    for damaged in damaged_variants(&fragment) {
+        let size = damaged.len() as u64;
+        let Ok(mut mp4) = init.read_fragment_header(std::io::Cursor::new(damaged), size) else {
+            continue;
+        };
+        let track_ids: Vec<u32> = mp4.tracks().keys().copied().collect();
+        for id in track_ids {
+            let n = mp4.sample_count(id).unwrap_or(0).min(100);
+            for sample_id in 0..=n + 1 {
+                let _ = mp4.read_sample(id, sample_id);
+                let _ = mp4.sample_offset(id, sample_id);
+                let _ = mp4.sample_time_duration(id, sample_id);
+            }
+        }
+    }
+}
