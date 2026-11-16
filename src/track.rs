@@ -111,36 +111,46 @@ impl From<Vp9Config> for TrackConfig {
     }
 }
 
-fn sample_times(trak: &TrakBox) -> Result<Vec<(u64, u32)>> {
-    let stts = &trak.mdia.minf.stbl.stts;
+/// A run of consecutive samples of equal duration, from one `stts` entry.
+#[derive(Debug, Clone, Copy)]
+struct SttsRun {
+    /// The 1-based id of the first sample.
+    first_sample_id: u32,
+    sample_count: u32,
+    /// The decode time of the first sample.
+    start_time: u64,
+    sample_delta: u32,
+}
 
-    let mut sample_count: u32 = 1;
-    let mut elapsed = 0;
-
-    let mut result = Vec::new();
-
-    let mut sample_id = 1;
-
-    for entry in stts.entries.iter() {
-        let new_sample_count =
-            sample_count
+/// The runs of the `stts` box of `trak`, with the decode time at which each
+/// starts, so the time of any sample can be found without walking the table.
+/// One element per `stts` entry, so their number is bounded by the size of the
+/// box (not by the sample counts it declares).
+fn stts_runs(trak: &TrakBox) -> Result<Vec<SttsRun>> {
+    let entries = &trak.mdia.minf.stbl.stts.entries;
+    let mut runs = Vec::with_capacity(entries.len());
+    let mut first_sample_id: u32 = 1;
+    let mut start_time: u64 = 0;
+    for entry in entries.iter().filter(|entry| entry.sample_count > 0) {
+        runs.push(SttsRun {
+            first_sample_id,
+            sample_count: entry.sample_count,
+            start_time,
+            sample_delta: entry.sample_delta,
+        });
+        first_sample_id =
+            first_sample_id
                 .checked_add(entry.sample_count)
                 .ok_or(Error::InvalidData(
                     "attempt to sum stts entries sample_count with overflow",
                 ))?;
-
-        while sample_id < new_sample_count {
-            let start_time =
-                (sample_id - sample_count) as u64 * entry.sample_delta as u64 + elapsed;
-            sample_id += 1;
-            result.push((start_time, entry.sample_delta));
-        }
-
-        sample_count = new_sample_count;
-        elapsed += entry.sample_count as u64 * entry.sample_delta as u64;
+        start_time = start_time
+            .checked_add(u64::from(entry.sample_count) * u64::from(entry.sample_delta))
+            .ok_or(Error::InvalidData(
+                "attempt to sum stts entries durations with overflow",
+            ))?;
     }
-
-    Ok(result)
+    Ok(runs)
 }
 
 #[derive(Debug)]
@@ -152,20 +162,20 @@ pub struct Mp4Track {
     // Fragmented Tracks Defaults.
     pub default_sample_duration: u32,
 
-    sample_time_cache: Vec<(u64, u32)>,
+    stts_runs: Vec<SttsRun>,
 }
 
 impl Mp4Track {
-    pub(crate) fn from(trak: &TrakBox) -> Self {
+    pub(crate) fn from(trak: &TrakBox) -> Result<Self> {
         let trak = trak.clone();
-        let sample_time_cache = sample_times(&trak).unwrap();
-        Self {
+        let stts_runs = stts_runs(&trak)?;
+        Ok(Self {
             trak,
             trafs: Vec::new(),
             moof_offsets: Vec::new(),
             default_sample_duration: 0,
-            sample_time_cache,
-        }
+            stts_runs,
+        })
     }
 
     pub fn track_id(&self) -> u32 {
@@ -578,14 +588,39 @@ impl Mp4Track {
                             )?;
                         }
                         let duration = trun.sample_durations[sample_idx];
-                        return Ok((base_start_time + start_offset, duration));
+                        let start_time = base_start_time
+                            .checked_add(start_offset)
+                            .ok_or(Error::InvalidData("sample start time overflows"))?;
+                        return Ok((start_time, duration));
                     }
                 }
             }
-            let start_offset = ((sample_id - 1) * default_sample_duration) as u64;
-            Ok((base_start_time + start_offset, default_sample_duration))
+            let previous_samples = sample_id
+                .checked_sub(1)
+                .ok_or(Error::InvalidData("sample ids start at 1"))?;
+            let start_time = u64::from(previous_samples)
+                .checked_mul(u64::from(default_sample_duration))
+                .and_then(|start_offset| base_start_time.checked_add(start_offset))
+                .ok_or(Error::InvalidData("sample start time overflows"))?;
+            Ok((start_time, default_sample_duration))
         } else {
-            Ok(self.sample_time_cache[sample_id as usize - 1])
+            let not_found =
+                || Error::EntryInStblNotFound(self.track_id(), BoxType::SttsBox, sample_id);
+            // The last run starting at or before `sample_id`.
+            let idx = self
+                .stts_runs
+                .partition_point(|run| run.first_sample_id <= sample_id);
+            let run = idx
+                .checked_sub(1)
+                .and_then(|idx| self.stts_runs.get(idx))
+                .ok_or_else(not_found)?;
+            let offset = sample_id - run.first_sample_id;
+            if offset >= run.sample_count {
+                return Err(not_found());
+            }
+            // Cannot overflow: the end of the run was summed with checks.
+            let start_time = run.start_time + u64::from(offset) * u64::from(run.sample_delta);
+            Ok((start_time, run.sample_delta))
         }
     }
 
@@ -977,5 +1012,50 @@ impl Mp4TrackWriter {
         }
 
         Ok(self.trak.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mp4box::stts::SttsEntry;
+
+    fn track(entries: &[(u32, u32)]) -> Result<Mp4Track> {
+        let mut trak = TrakBox::default();
+        trak.mdia.minf.stbl.stts.entries = entries
+            .iter()
+            .map(|&(sample_count, sample_delta)| SttsEntry {
+                sample_count,
+                sample_delta,
+            })
+            .collect();
+        Mp4Track::from(&trak)
+    }
+
+    #[test]
+    fn test_sample_time_runs() {
+        // Samples 1-3 last 10, an empty run, samples 4-5 last 20, sample 6
+        // lasts 5.
+        let track = track(&[(3, 10), (0, 99), (2, 20), (1, 5)]).unwrap();
+        let times: Vec<_> = (1..=6).map(|id| track.sample_time(id).unwrap()).collect();
+        assert_eq!(
+            times,
+            [(0, 10), (10, 10), (20, 10), (30, 20), (50, 20), (70, 5)]
+        );
+        assert!(track.sample_time(0).is_err());
+        assert!(track.sample_time(7).is_err());
+        assert!(track.sample_time(u32::MAX).is_err());
+    }
+
+    #[test]
+    fn test_sample_time_huge_counts() {
+        // Declared sample counts cost nothing until a sample is looked up.
+        let track = track(&[(u32::MAX - 1, 1)]).unwrap();
+        assert_eq!(
+            track.sample_time(u32::MAX - 1).unwrap(),
+            (u64::from(u32::MAX - 2), 1)
+        );
+        // More samples than ids.
+        assert!(super::tests::track(&[(u32::MAX - 1, 1), (2, 1)]).is_err());
     }
 }

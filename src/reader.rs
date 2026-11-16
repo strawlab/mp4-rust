@@ -89,8 +89,8 @@ impl<R: Read + Seek> Mp4Reader<R> {
             }
             moov.traks
                 .iter()
-                .map(|trak| (trak.tkhd.track_id, Mp4Track::from(trak)))
-                .collect()
+                .map(|trak| Ok((trak.tkhd.track_id, Mp4Track::from(trak)?)))
+                .collect::<Result<_>>()?
         } else {
             HashMap::new()
         };
@@ -183,8 +183,8 @@ impl<R: Read + Seek> Mp4Reader<R> {
             .moov
             .traks
             .iter()
-            .map(|trak| (trak.tkhd.track_id, Mp4Track::from(trak)))
-            .collect();
+            .map(|trak| Ok((trak.tkhd.track_id, Mp4Track::from(trak)?)))
+            .collect::<Result<_>>()?;
 
         let mut default_sample_duration = 0;
         if let Some(mvex) = &self.moov.mvex {
