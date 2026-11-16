@@ -225,8 +225,14 @@ impl<R: Read + Seek> Mp4Reader<R> {
         &self.ftyp.compatible_brands
     }
 
+    /// The duration of the movie, in whole milliseconds. Zero if the movie's
+    /// timescale is 0.
     pub fn duration(&self) -> Duration {
-        Duration::from_millis(self.moov.mvhd.duration * 1000 / self.moov.mvhd.timescale as u64)
+        Duration::from_millis(crate::track::ticks_to_units(
+            self.moov.mvhd.duration,
+            self.moov.mvhd.timescale,
+            1000,
+        ))
     }
 
     pub fn timescale(&self) -> u32 {

@@ -153,6 +153,16 @@ fn stts_runs(trak: &TrakBox) -> Result<Vec<SttsRun>> {
     Ok(runs)
 }
 
+/// `ticks` of a `timescale` per second, as whole units of `units_per_sec`
+/// (rounded down; saturating). Zero if `timescale` is 0.
+pub(crate) fn ticks_to_units(ticks: u64, timescale: u32, units_per_sec: u64) -> u64 {
+    if timescale == 0 {
+        return 0;
+    }
+    let units = u128::from(ticks) * u128::from(units_per_sec) / u128::from(timescale);
+    u64::try_from(units).unwrap_or(u64::MAX)
+}
+
 #[derive(Debug)]
 pub struct Mp4Track {
     pub trak: TrakBox,
@@ -275,10 +285,14 @@ impl Mp4Track {
         self.trak.mdia.mdhd.timescale
     }
 
+    /// The duration of the track, in whole microseconds. Zero if the track's
+    /// timescale is 0.
     pub fn duration(&self) -> Duration {
-        Duration::from_micros(
-            self.trak.mdia.mdhd.duration * 1_000_000 / self.trak.mdia.mdhd.timescale as u64,
-        )
+        Duration::from_micros(ticks_to_units(
+            self.trak.mdia.mdhd.duration,
+            self.trak.mdia.mdhd.timescale,
+            1_000_000,
+        ))
     }
 
     pub fn bitrate(&self) -> u32 {
@@ -390,7 +404,10 @@ impl Mp4Track {
             return Err(Error::InvalidData("must have either stco or co64 boxes"));
         }
         if let Some(ref stco) = self.trak.mdia.minf.stbl.stco {
-            if let Some(offset) = stco.entries.get(chunk_id as usize - 1) {
+            if let Some(offset) = (chunk_id as usize)
+                .checked_sub(1)
+                .and_then(|idx| stco.entries.get(idx))
+            {
                 return Ok(*offset as u64);
             } else {
                 return Err(Error::EntryInStblNotFound(
@@ -400,7 +417,10 @@ impl Mp4Track {
                 ));
             }
         } else if let Some(ref co64) = self.trak.mdia.minf.stbl.co64 {
-            if let Some(offset) = co64.entries.get(chunk_id as usize - 1) {
+            if let Some(offset) = (chunk_id as usize)
+                .checked_sub(1)
+                .and_then(|idx| co64.entries.get(idx))
+            {
                 return Ok(*offset);
             } else {
                 return Err(Error::EntryInStblNotFound(
@@ -438,17 +458,16 @@ impl Mp4Track {
 
     /// return `(traf_idx, sample_idx_in_trun)`
     fn find_traf_idx_and_sample_idx(&self, sample_id: u32) -> Option<(usize, usize)> {
-        let global_idx = sample_id - 1;
+        let global_idx = sample_id.checked_sub(1)?;
         let mut offset = 0;
-        for traf_idx in 0..self.trafs.len() {
-            if let Some(trun) = &self.trafs[traf_idx].trun {
+        for (traf_idx, traf) in self.trafs.iter().enumerate() {
+            if let Some(trun) = &traf.trun {
                 let sample_count = trun.sample_count;
                 if sample_count > (global_idx - offset) {
                     return Some((traf_idx, (global_idx - offset) as _));
                 }
-                offset = offset
-                    .checked_add(sample_count)
-                    .expect("attempt to sum trun sample_count with overflow");
+                // No overflow: the sum is at most global_idx.
+                offset += sample_count;
             }
         }
         None
@@ -457,12 +476,11 @@ impl Mp4Track {
     fn sample_size(&self, sample_id: u32) -> Result<u32> {
         if !self.trafs.is_empty() {
             if let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) {
+                // find_traf_idx_and_sample_idx only finds trafs with a trun.
                 if let Some(size) = self.trafs[traf_idx]
                     .trun
                     .as_ref()
-                    .unwrap()
-                    .sample_sizes
-                    .get(sample_idx)
+                    .and_then(|trun| trun.sample_sizes.get(sample_idx))
                 {
                     Ok(*size)
                 } else {
@@ -480,7 +498,10 @@ impl Mp4Track {
             if stsz.sample_size > 0 {
                 return Ok(stsz.sample_size);
             }
-            if let Some(size) = stsz.sample_sizes.get(sample_id as usize - 1) {
+            if let Some(size) = (sample_id as usize)
+                .checked_sub(1)
+                .and_then(|idx| stsz.sample_sizes.get(idx))
+            {
                 Ok(*size)
             } else {
                 Err(Error::EntryInStblNotFound(
@@ -545,6 +566,9 @@ impl Mp4Track {
             let first_chunk = stsc_entry.first_chunk;
             let first_sample = stsc_entry.first_sample;
             let samples_per_chunk = stsc_entry.samples_per_chunk;
+            if samples_per_chunk == 0 {
+                return Err(Error::InvalidData("stsc entry with 0 samples per chunk"));
+            }
 
             let chunk_id = sample_id
                 .checked_sub(first_sample)
@@ -647,7 +671,8 @@ impl Mp4Track {
     fn is_sync_sample(&self, sample_id: u32) -> bool {
         if !self.trafs.is_empty() {
             let sample_sizes_count = self.sample_count() / self.trafs.len() as u32;
-            return sample_id == 1 || sample_id % sample_sizes_count == 0;
+            return sample_id == 1
+                || (sample_sizes_count != 0 && sample_id % sample_sizes_count == 0);
         }
 
         if let Some(ref stss) = self.trak.mdia.minf.stbl.stss {
@@ -673,11 +698,19 @@ impl Mp4Track {
             Err(err) => return Err(err),
         };
 
-        let mut buffer = vec![0x0u8; sample_size as usize];
+        // Read without first allocating the declared size, which a damaged
+        // file can make arbitrarily large: the buffer grows only as data is
+        // actually read.
         reader.seek(SeekFrom::Start(sample_offset))?;
-        reader.read_exact(&mut buffer)?;
+        let mut buffer = Vec::with_capacity(cmp::min(sample_size, 1 << 24) as usize);
+        reader
+            .take(u64::from(sample_size))
+            .read_to_end(&mut buffer)?;
+        if buffer.len() != sample_size as usize {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+        }
 
-        let (start_time, duration) = self.sample_time(sample_id).unwrap(); // XXX
+        let (start_time, duration) = self.sample_time(sample_id)?;
         let rendering_offset = self.sample_rendering_offset(sample_id);
         let is_sync = self.is_sync_sample(sample_id);
 

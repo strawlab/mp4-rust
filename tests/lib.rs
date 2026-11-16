@@ -239,3 +239,50 @@ fn test_read_child_box_beyond_parent() {
     let err = read_minimal_with_u32_at(40, 0x4f9).unwrap_err();
     assert!(matches!(err, mp4::Error::InvalidData(_)), "{err}");
 }
+
+/// Open `data` and read everything from it, as a user of the crate might.
+/// Errors are fine; this must not panic, loop or allocate without bound.
+fn read_everything(data: Vec<u8>) {
+    let size = data.len() as u64;
+    let Ok(mut mp4) = Mp4Reader::read_header(std::io::Cursor::new(data), size) else {
+        return;
+    };
+    let _ = mp4.duration();
+    let mut track_ids = Vec::new();
+    for (id, track) in mp4.tracks() {
+        let _ = (track.duration(), track.frame_rate(), track.bitrate());
+        track_ids.push(*id);
+    }
+    for id in track_ids {
+        let n = mp4.sample_count(id).unwrap_or(0).min(100);
+        for sample_id in 0..=n + 1 {
+            let _ = mp4.read_sample(id, sample_id);
+            let _ = mp4.sample_offset(id, sample_id);
+            let _ = mp4.sample_time_duration(id, sample_id);
+        }
+    }
+}
+
+#[test]
+fn test_read_damaged_sample_tables() {
+    // Each of these changes to tests/samples/minimal.mp4 made reading it
+    // panic, or (the last) allocate 2 GiB for one sample.
+    let words = [
+        (60, 0),            // mvhd timescale: divide by zero
+        (311, 0),           // mdhd timescale: divide by zero
+        (632, 0),           // stco entry count: chunk id 0
+        (636, 0),           // stsc samples_per_chunk: divide by zero
+        (604, 0),           // stts sample count: sample beyond stts
+        (1091, 1),          // stts of the second track
+        (656, 0x8000_0000), // stsz sample size
+    ];
+    for (pos, value) in words {
+        let mut data = fs::read("tests/samples/minimal.mp4").unwrap();
+        data[pos..pos + 4].copy_from_slice(&u32::to_be_bytes(value));
+        read_everything(data);
+    }
+    // mvhd version 1: the duration becomes huge.
+    let mut data = fs::read("tests/samples/minimal.mp4").unwrap();
+    data[48] = 1;
+    read_everything(data);
+}
