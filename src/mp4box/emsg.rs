@@ -1,4 +1,3 @@
-use std::ffi::CStr;
 use std::io::{Read, Seek, Write};
 
 use byteorder::{BigEndian, ReadBytesExt, WriteBytesExt};
@@ -158,16 +157,12 @@ fn read_null_terminated_utf8_string<R: Read + Seek>(reader: &mut R) -> Result<St
     let mut bytes = Vec::new();
     loop {
         let byte = reader.read_u8()?;
-        bytes.push(byte);
         if byte == 0 {
             break;
         }
+        bytes.push(byte);
     }
-    if let Ok(str) = unsafe { CStr::from_bytes_with_nul_unchecked(&bytes) }.to_str() {
-        Ok(str.to_string())
-    } else {
-        Err(Error::InvalidData("invalid utf8"))
-    }
+    String::from_utf8(bytes).map_err(|_| Error::InvalidData("invalid utf8"))
 }
 
 fn write_null_terminated_str<W: Write>(writer: &mut W, string: &str) -> Result<()> {
