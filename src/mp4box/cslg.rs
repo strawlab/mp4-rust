@@ -11,7 +11,7 @@ use crate::mp4box::*;
 /// ISO/IEC 14496-12:2012/Amd.3:2015) when the track's CompositionOffsetBox
 /// ('ctts') uses negative sample_offset values. All five fields are
 /// signed int(32) in version 0 and signed int(64) in version 1.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct CslgBox {
     pub version: u8,
     pub flags: u32,
@@ -30,20 +30,6 @@ impl CslgBox {
     pub fn get_size(&self) -> u64 {
         let field_size = if self.version == 1 { 8 } else { 4 };
         HEADER_SIZE + HEADER_EXT_SIZE + 5 * field_size
-    }
-}
-
-impl Default for CslgBox {
-    fn default() -> Self {
-        CslgBox {
-            version: 0,
-            flags: 0,
-            composition_to_dts_shift: 0,
-            least_decode_to_display_delta: 0,
-            greatest_decode_to_display_delta: 0,
-            composition_start_time: 0,
-            composition_end_time: 0,
-        }
     }
 }
 

@@ -280,7 +280,7 @@ fn size_of_length(size: u32) -> u32 {
 fn write_desc<W: Write>(writer: &mut W, tag: u8, size: u32) -> Result<u64> {
     writer.write_u8(tag)?;
 
-    if size as u64 > std::u32::MAX as u64 {
+    if size as u64 > u32::MAX as u64 {
         return Err(Error::InvalidData("invalid descriptor length range"));
     }
 
@@ -519,17 +519,16 @@ fn get_chan_conf<R: Read + Seek>(
     freq_index: u8,
     extended_profile: bool,
 ) -> Result<u8> {
-    let chan_conf;
-    if freq_index == 15 {
+    let chan_conf = if freq_index == 15 {
         // Skip the 24 bit sample rate
         let sample_rate = reader.read_u24::<BigEndian>()?;
-        chan_conf = ((sample_rate >> 4) & 0x0F) as u8;
+        ((sample_rate >> 4) & 0x0F) as u8
     } else if extended_profile {
         let byte_c = reader.read_u8()?;
-        chan_conf = (byte_b & 1) | (byte_c & 0xE0);
+        (byte_b & 1) | (byte_c & 0xE0)
     } else {
-        chan_conf = (byte_b >> 3) & 0x0F;
-    }
+        (byte_b >> 3) & 0x0F
+    };
 
     Ok(chan_conf)
 }
@@ -540,14 +539,14 @@ impl<R: Read + Seek> ReadDesc<&mut R> for DecoderSpecificDescriptor {
         let byte_b = reader.read_u8()?;
         let profile = get_audio_object_type(byte_a, byte_b);
         let freq_index;
-        let chan_conf;
-        if profile > 31 {
+
+        let chan_conf = if profile > 31 {
             freq_index = (byte_b >> 1) & 0x0F;
-            chan_conf = get_chan_conf(reader, byte_b, freq_index, true)?;
+            get_chan_conf(reader, byte_b, freq_index, true)?
         } else {
             freq_index = ((byte_a & 0x07) << 1) + (byte_b >> 7);
-            chan_conf = get_chan_conf(reader, byte_b, freq_index, false)?;
-        }
+            get_chan_conf(reader, byte_b, freq_index, false)?
+        };
 
         Ok(DecoderSpecificDescriptor {
             profile,

@@ -343,7 +343,7 @@ impl Mp4Track {
 
     pub fn sequence_parameter_set(&self) -> Result<&[u8]> {
         if let Some(ref avc1) = self.trak.mdia.minf.stbl.stsd.avc1 {
-            match avc1.avcc.sequence_parameter_sets.get(0) {
+            match avc1.avcc.sequence_parameter_sets.first() {
                 Some(nal) => Ok(nal.bytes.as_ref()),
                 None => Err(Error::EntryInStblNotFound(
                     self.track_id(),
@@ -358,7 +358,7 @@ impl Mp4Track {
 
     pub fn picture_parameter_set(&self) -> Result<&[u8]> {
         if let Some(ref avc1) = self.trak.mdia.minf.stbl.stsd.avc1 {
-            match avc1.avcc.picture_parameter_sets.get(0) {
+            match avc1.avcc.picture_parameter_sets.first() {
                 Some(nal) => Ok(nal.bytes.as_ref()),
                 None => Err(Error::EntryInStblNotFound(
                     self.track_id(),
@@ -603,20 +603,20 @@ impl Mp4Track {
                 if let Some(duration) = traf.tfhd.default_sample_duration {
                     default_sample_duration = duration;
                 }
-                if let Some(trun) = &traf.trun {
-                    if TrunBox::FLAG_SAMPLE_DURATION & trun.flags != 0 {
-                        let mut start_offset = 0u64;
-                        for duration in &trun.sample_durations[..sample_idx] {
-                            start_offset = start_offset.checked_add(*duration as u64).ok_or(
-                                Error::InvalidData("attempt to sum sample durations with overflow"),
-                            )?;
-                        }
-                        let duration = trun.sample_durations[sample_idx];
-                        let start_time = base_start_time
-                            .checked_add(start_offset)
-                            .ok_or(Error::InvalidData("sample start time overflows"))?;
-                        return Ok((start_time, duration));
+                if let Some(trun) = &traf.trun
+                    && TrunBox::FLAG_SAMPLE_DURATION & trun.flags != 0
+                {
+                    let mut start_offset = 0u64;
+                    for duration in &trun.sample_durations[..sample_idx] {
+                        start_offset = start_offset.checked_add(*duration as u64).ok_or(
+                            Error::InvalidData("attempt to sum sample durations with overflow"),
+                        )?;
                     }
+                    let duration = trun.sample_durations[sample_idx];
+                    let start_time = base_start_time
+                        .checked_add(start_offset)
+                        .ok_or(Error::InvalidData("sample start time overflows"))?;
+                    return Ok((start_time, duration));
                 }
             }
             let previous_samples = sample_id
@@ -650,20 +650,19 @@ impl Mp4Track {
 
     fn sample_rendering_offset(&self, sample_id: u32) -> i32 {
         if !self.trafs.is_empty() {
-            if let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id) {
-                if let Some(cts) = self.trafs[traf_idx]
+            if let Some((traf_idx, sample_idx)) = self.find_traf_idx_and_sample_idx(sample_id)
+                && let Some(cts) = self.trafs[traf_idx]
                     .trun
                     .as_ref()
                     .and_then(|trun| trun.sample_cts.get(sample_idx))
-                {
-                    return *cts as i32;
-                }
+            {
+                return *cts as i32;
             }
-        } else if let Some(ref ctts) = self.trak.mdia.minf.stbl.ctts {
-            if let Ok((ctts_index, _)) = self.ctts_index(sample_id) {
-                let ctts_entry = ctts.entries.get(ctts_index).unwrap();
-                return ctts_entry.sample_offset;
-            }
+        } else if let Some(ref ctts) = self.trak.mdia.minf.stbl.ctts
+            && let Ok((ctts_index, _)) = self.ctts_index(sample_id)
+        {
+            let ctts_entry = ctts.entries.get(ctts_index).unwrap();
+            return ctts_entry.sample_offset;
         }
         0
     }
@@ -672,7 +671,7 @@ impl Mp4Track {
         if !self.trafs.is_empty() {
             let sample_sizes_count = self.sample_count() / self.trafs.len() as u32;
             return sample_id == 1
-                || (sample_sizes_count != 0 && sample_id % sample_sizes_count == 0);
+                || (sample_sizes_count != 0 && sample_id.is_multiple_of(sample_sizes_count));
         }
 
         if let Some(ref stss) = self.trak.mdia.minf.stbl.stss {
@@ -837,11 +836,11 @@ impl Mp4TrackWriter {
     }
 
     fn update_sample_times(&mut self, dur: u32) {
-        if let Some(ref mut entry) = self.trak.mdia.minf.stbl.stts.entries.last_mut() {
-            if entry.sample_delta == dur {
-                entry.sample_count += 1;
-                return;
-            }
+        if let Some(ref mut entry) = self.trak.mdia.minf.stbl.stts.entries.last_mut()
+            && entry.sample_delta == dur
+        {
+            entry.sample_count += 1;
+            return;
         }
 
         let entry = SttsEntry {
@@ -870,11 +869,11 @@ impl Mp4TrackWriter {
             self.trak.mdia.minf.stbl.ctts.as_mut().unwrap()
         };
 
-        if let Some(ref mut entry) = ctts.entries.last_mut() {
-            if entry.sample_offset == offset {
-                entry.sample_count += 1;
-                return;
-            }
+        if let Some(ref mut entry) = ctts.entries.last_mut()
+            && entry.sample_offset == offset
+        {
+            entry.sample_count += 1;
+            return;
         }
 
         let entry = CttsEntry {
@@ -952,10 +951,10 @@ impl Mp4TrackWriter {
     }
 
     fn update_sample_to_chunk(&mut self, chunk_id: u32) {
-        if let Some(entry) = self.trak.mdia.minf.stbl.stsc.entries.last() {
-            if entry.samples_per_chunk == self.chunk_samples {
-                return;
-            }
+        if let Some(entry) = self.trak.mdia.minf.stbl.stsc.entries.last()
+            && entry.samples_per_chunk == self.chunk_samples
+        {
+            return;
         }
 
         let entry = StscEntry {
@@ -1010,14 +1009,14 @@ impl Mp4TrackWriter {
         self.write_chunk(writer)?;
 
         let max_sample_size = self.max_sample_size();
-        if let Some(ref mut mp4a) = self.trak.mdia.minf.stbl.stsd.mp4a {
-            if let Some(ref mut esds) = mp4a.esds {
-                esds.es_desc.dec_config.buffer_size_db = max_sample_size;
-            }
-            // TODO
-            // mp4a.esds.es_desc.dec_config.max_bitrate
-            // mp4a.esds.es_desc.dec_config.avg_bitrate
+        if let Some(ref mut mp4a) = self.trak.mdia.minf.stbl.stsd.mp4a
+            && let Some(ref mut esds) = mp4a.esds
+        {
+            esds.es_desc.dec_config.buffer_size_db = max_sample_size;
         }
+        // TODO
+        // mp4a.esds.es_desc.dec_config.max_bitrate
+        // mp4a.esds.es_desc.dec_config.avg_bitrate
         if let Ok(stco) = StcoBox::try_from(self.trak.mdia.minf.stbl.co64.as_ref().unwrap()) {
             self.trak.mdia.minf.stbl.stco = Some(stco);
             self.trak.mdia.minf.stbl.co64 = None;

@@ -95,10 +95,10 @@ impl<R: Read + Seek> Mp4Reader<R> {
         // Update tracks if any fragmented (moof) boxes are found.
         if !moofs.is_empty() {
             let mut default_sample_duration = 0;
-            if let Some(ref moov) = moov {
-                if let Some(mvex) = &moov.mvex {
-                    default_sample_duration = mvex.trex.default_sample_duration
-                }
+            if let Some(ref moov) = moov
+                && let Some(mvex) = &moov.mvex
+            {
+                default_sample_duration = mvex.trex.default_sample_duration
             }
 
             for (moof, moof_offset) in moofs.iter().zip(moof_offsets) {
