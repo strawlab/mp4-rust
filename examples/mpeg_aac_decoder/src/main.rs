@@ -46,7 +46,7 @@ where
         let mp4 = mp4::Mp4Reader::read_header(reader, size).or(Err("Error reading MPEG header"))?;
         let mut track_id: Option<u32> = None;
         {
-            for track in mp4.tracks().iter() {
+            for track in mp4.tracks().values() {
                 let media_type = track.media_type().or(Err("Error getting media type"))?;
                 match media_type {
                     mp4::MediaType::AAC => {
@@ -88,7 +88,7 @@ where
                     let sample_result = self.mp4_reader.read_sample(self.track_id, self.position);
                     let sample = sample_result.expect("Error reading sample")?;
                     let tracks = self.mp4_reader.tracks();
-                    let track = tracks.get(self.track_id as usize - 1).expect("No track ID");
+                    let track = tracks.get(&self.track_id).expect("No track ID");
                     let adts_header = construct_adts_header(track, &sample).expect("ADTS bytes");
                     let adts_bytes = mp4::Bytes::copy_from_slice(&adts_header);
                     let bytes = [adts_bytes, sample.bytes].concat();
@@ -172,7 +172,8 @@ pub fn construct_adts_header(track: &mp4::Mp4Track, sample: &mp4::Mp4Sample) -> 
         Ok(mp4::AudioObjectType::AacLowComplexity) => 2,
         Ok(mp4::AudioObjectType::AacScalableSampleRate) => 3,
         Ok(mp4::AudioObjectType::AacLongTermPrediction) => 4,
-        Err(_) => return None,
+        // ADTS can only carry the four AAC object types above.
+        Ok(_) | Err(_) => return None,
     };
     let adts_object_type = object_type - 1;
     byte2 = (byte2 << 2) | adts_object_type; // EE
