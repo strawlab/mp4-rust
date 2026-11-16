@@ -6,9 +6,11 @@ use std::{
 use serde::Serialize;
 
 use crate::mp4box::{
-    BigEndian, BoxHeader, BoxType, DataType, HEADER_SIZE, Mp4Box, ReadBox, ReadBytesExt, Result,
-    Write, WriteBox, WriteBytesExt, box_start,
+    BigEndian, BoxHeader, BoxType, DataType, Error, HEADER_SIZE, Mp4Box, ReadBox, ReadBytesExt,
+    Result, Write, WriteBox, WriteBytesExt, box_start,
 };
+use crate::num::narrow;
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DataBox {
@@ -27,7 +29,7 @@ impl DataBox {
         let mut size = HEADER_SIZE;
         size += 4; // data_type
         size += 4; // reserved
-        size += self.data.len() as u64;
+        size += usize_to_u64(self.data.len());
         size
     }
 }
@@ -60,7 +62,10 @@ impl<R: Read + Seek> ReadBox<&mut R> for DataBox {
         reader.read_u32::<BigEndian>()?; // reserved = 0
 
         let current = reader.stream_position()?;
-        let mut data = vec![0u8; (start + size - current) as usize];
+        let data_size = (start + size)
+            .checked_sub(current)
+            .ok_or(Error::InvalidData("data box too small"))?;
+        let mut data = vec![0u8; narrow(data_size, "data box too large")?];
         reader.read_exact(&mut data)?;
 
         Ok(DataBox { data, data_type })
@@ -72,7 +77,7 @@ impl<W: Write> WriteBox<&mut W> for DataBox {
         let size = self.box_size();
         BoxHeader::new(self.box_type(), size).write(writer)?;
 
-        writer.write_u32::<BigEndian>(self.data_type.clone() as u32)?;
+        writer.write_u32::<BigEndian>(u32::from(self.data_type.clone()))?;
         writer.write_u32::<BigEndian>(0)?; // reserved = 0
         writer.write_all(&self.data)?;
 
@@ -94,7 +99,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -110,7 +115,7 @@ mod tests {
         let src_box = DataBox::default();
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

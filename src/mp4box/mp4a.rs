@@ -36,9 +36,11 @@ impl Mp4aBox {
     pub fn new(config: &AacConfig) -> Self {
         Self {
             data_reference_index: 1,
-            channelcount: config.chan_conf as u16,
+            channelcount: u16::from(u8::from(config.chan_conf)),
             samplesize: 16,
-            samplerate: FixedPointU16::new(config.freq_index.freq() as u16),
+            // The 16.16 field cannot hold rates above 65535 Hz; as ffmpeg
+            // does, write 0 for them (the decoder configuration has the rate).
+            samplerate: FixedPointU16::new(u16::try_from(config.freq_index.freq()).unwrap_or(0)),
             esds: Some(EsdsBox::new(config)),
         }
     }
@@ -294,7 +296,8 @@ fn write_desc<W: Write>(writer: &mut W, tag: u8, size: u32) -> Result<u64> {
     let nbytes = size_of_length(size);
 
     for i in 0..nbytes {
-        let mut b = (size >> ((nbytes - i - 1) * 7)) as u8 & 0x7F;
+        let [.., low_byte] = (size >> ((nbytes - i - 1) * 7)).to_be_bytes();
+        let mut b = low_byte & 0x7F;
         if i < nbytes - 1 {
             b |= 0x80;
         }
@@ -494,9 +497,9 @@ pub struct DecoderSpecificDescriptor {
 impl DecoderSpecificDescriptor {
     pub fn new(config: &AacConfig) -> Self {
         Self {
-            profile: config.profile as u8,
-            freq_index: config.freq_index as u8,
-            chan_conf: config.chan_conf as u8,
+            profile: u8::from(config.profile),
+            freq_index: u8::from(config.freq_index),
+            chan_conf: u8::from(config.chan_conf),
         }
     }
 }
@@ -529,7 +532,8 @@ fn get_chan_conf<R: Read + Seek>(
     let chan_conf = if freq_index == 15 {
         // Skip the 24 bit sample rate
         let sample_rate = reader.read_u24::<BigEndian>()?;
-        ((sample_rate >> 4) & 0x0F) as u8
+        let [.., low_byte] = (sample_rate >> 4).to_be_bytes();
+        low_byte & 0x0F
     } else if extended_profile {
         let byte_c = reader.read_u8()?;
         (byte_b & 1) | (byte_c & 0xE0)
@@ -619,6 +623,20 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn test_mp4a_samplerate_above_16_bits() {
+        // As ffmpeg does, rates the 16.16 field cannot hold are written as 0
+        // instead of truncated (96000 used to become 30464).
+        let config = |freq_index| AacConfig {
+            freq_index,
+            ..AacConfig::default()
+        };
+        let mp4a = Mp4aBox::new(&config(crate::SampleFreqIndex::Freq96000));
+        assert_eq!(mp4a.samplerate.value(), 0);
+        let mp4a = Mp4aBox::new(&config(crate::SampleFreqIndex::Freq48000));
+        assert_eq!(mp4a.samplerate.value(), 48000);
+    }
+
+    #[test]
     fn test_mp4a() {
         let src_box = Mp4aBox {
             data_reference_index: 1,
@@ -649,7 +667,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -671,7 +689,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

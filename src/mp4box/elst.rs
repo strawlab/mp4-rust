@@ -7,6 +7,7 @@ use crate::mp4box::{
     BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
     box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
 };
+use crate::num::{narrow, to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct ElstBox {
@@ -42,9 +43,9 @@ impl ElstBox {
     pub fn get_size(&self) -> u64 {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE + 4;
         if self.computed_version() == 1 {
-            size += self.entries.len() as u64 * 20;
+            size += usize_to_u64(self.entries.len()) * 20;
         } else {
-            size += self.entries.len() as u64 * 12;
+            size += usize_to_u64(self.entries.len()) * 12;
         }
         size
     }
@@ -105,14 +106,14 @@ impl<R: Read + Seek> ReadBox<&mut R> for ElstBox {
         if u64::from(entry_count)
             > size
                 .saturating_sub(header_size)
-                .saturating_sub(other_size as u64)
-                / entry_size as u64
+                .saturating_sub(usize_to_u64(other_size))
+                / usize_to_u64(entry_size)
         {
             return Err(Error::InvalidData(
                 "elst entry_count indicates more entries than could fit in the box",
             ));
         }
-        let mut entries = Vec::with_capacity(entry_count as usize);
+        let mut entries = Vec::with_capacity(to_usize(entry_count));
         for _ in 0..entry_count {
             let (segment_duration, media_time) = if version == 1 {
                 (
@@ -153,14 +154,21 @@ impl<W: Write> WriteBox<&mut W> for ElstBox {
         let version = self.computed_version();
         write_box_header_ext(writer, version, self.flags)?;
 
-        writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
+        writer.write_u32::<BigEndian>(narrow(
+            self.entries.len(),
+            "too many entries for a u32 count",
+        )?)?;
         for entry in &self.entries {
             if version == 1 {
                 writer.write_u64::<BigEndian>(entry.segment_duration)?;
                 writer.write_i64::<BigEndian>(entry.media_time)?;
             } else {
-                writer.write_u32::<BigEndian>(entry.segment_duration as u32)?;
-                writer.write_i32::<BigEndian>(entry.media_time as i32)?;
+                // computed_version chose version 0, so these fit.
+                writer.write_u32::<BigEndian>(narrow(
+                    entry.segment_duration,
+                    "elst segment_duration",
+                )?)?;
+                writer.write_i32::<BigEndian>(narrow(entry.media_time, "elst media_time")?)?;
             }
             writer.write_u16::<BigEndian>(entry.media_rate)?;
             writer.write_u16::<BigEndian>(entry.media_rate_fraction)?;
@@ -190,7 +198,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -217,7 +225,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         assert_eq!(
             buf[8], 1,
             "version byte must be 1 when media_time overflows i32"
@@ -249,7 +257,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         assert_eq!(buf[8], 0, "media_time=-1 fits in i32, so version stays 0");
 
         let mut reader = Cursor::new(&buf);
@@ -277,7 +285,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         assert_eq!(
             buf[8], 1,
             "version byte must be 1 when segment_duration overflows u32"

@@ -215,7 +215,7 @@ fn test_read_fragments() {
 fn read_minimal_with_u32_at(pos: usize, value: u32) -> mp4::Result<()> {
     let mut data = fs::read("tests/samples/minimal.mp4").unwrap();
     data[pos..pos + 4].copy_from_slice(&value.to_be_bytes());
-    let size = data.len() as u64;
+    let size = u64::try_from(data.len()).unwrap();
     Mp4Reader::read_header(std::io::Cursor::new(data), size).map(|_| ())
 }
 
@@ -243,7 +243,7 @@ fn test_read_child_box_beyond_parent() {
 /// Open `data` and read everything from it, as a user of the crate might.
 /// Errors are fine; this must not panic, loop or allocate without bound.
 fn read_everything(data: Vec<u8>) {
-    let size = data.len() as u64;
+    let size = u64::try_from(data.len()).unwrap();
     let Ok(mut mp4) = Mp4Reader::read_header(std::io::Cursor::new(data), size) else {
         return;
     };
@@ -328,10 +328,14 @@ fn test_read_damaged_files() {
 #[test]
 fn test_read_damaged_fragments() {
     let init = fs::read("tests/samples/minimal_init.mp4").unwrap();
-    let init = Mp4Reader::read_header(std::io::Cursor::new(&init[..]), init.len() as u64).unwrap();
+    let init = Mp4Reader::read_header(
+        std::io::Cursor::new(&init[..]),
+        u64::try_from(init.len()).unwrap(),
+    )
+    .unwrap();
     let fragment = fs::read("tests/samples/minimal_fragment.m4s").unwrap();
     for damaged in damaged_variants(&fragment) {
-        let size = damaged.len() as u64;
+        let size = u64::try_from(damaged.len()).unwrap();
         let Ok(mut mp4) = init.read_fragment_header(std::io::Cursor::new(damaged), size) else {
             continue;
         };
@@ -345,4 +349,29 @@ fn test_read_damaged_fragments() {
             }
         }
     }
+}
+
+#[test]
+fn test_write_track_timescale_zero() {
+    // A timescale of 0 made writing samples divide by zero.
+    let config = mp4::Mp4Config {
+        major_brand: (*b"isom").into(),
+        minor_version: 0,
+        compatible_brands: vec![],
+        timescale: 1000,
+    };
+    let mut writer =
+        mp4::Mp4Writer::write_start(std::io::Cursor::new(Vec::new()), &config).unwrap();
+    let track = mp4::TrackConfig {
+        track_type: TrackType::Video,
+        timescale: 0,
+        language: String::from("und"),
+        media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+            width: 16,
+            height: 16,
+            seq_param_set: vec![0x67, 66, 0, 30, 0x80],
+            pic_param_set: vec![0x68, 0xCE, 0x38, 0x80],
+        }),
+    };
+    assert!(writer.add_track(&track).is_err());
 }

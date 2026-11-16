@@ -8,6 +8,7 @@ use crate::mp4box::{
     BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
     box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
 };
+use crate::num::{narrow, to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct CttsBox {
@@ -29,7 +30,7 @@ impl CttsBox {
 
     #[must_use]
     pub fn get_size(&self) -> u64 {
-        HEADER_SIZE + HEADER_EXT_SIZE + 4 + (8 * self.entries.len() as u64)
+        HEADER_SIZE + HEADER_EXT_SIZE + 4 + (8 * usize_to_u64(self.entries.len()))
     }
 
     /// ISO/IEC 14496-12 §8.6.1.3: `sample_offset` is unsigned in version 0
@@ -82,14 +83,14 @@ impl<R: Read + Seek> ReadBox<&mut R> for CttsBox {
         if u64::from(entry_count)
             > size
                 .saturating_sub(header_size)
-                .saturating_sub(other_size as u64)
-                / entry_size as u64
+                .saturating_sub(usize_to_u64(other_size))
+                / usize_to_u64(entry_size)
         {
             return Err(Error::InvalidData(
                 "ctts entry_count indicates more entries than could fit in the box",
             ));
         }
-        let mut entries = Vec::with_capacity(entry_count as usize);
+        let mut entries = Vec::with_capacity(to_usize(entry_count));
         for _ in 0..entry_count {
             let sample_count = reader.read_u32::<BigEndian>()?;
             // Version 0: sample_offset is unsigned int(32). Version 1:
@@ -128,7 +129,10 @@ impl<W: Write> WriteBox<&mut W> for CttsBox {
 
         write_box_header_ext(writer, self.computed_version(), self.flags)?;
 
-        writer.write_u32::<BigEndian>(self.entries.len() as u32)?;
+        writer.write_u32::<BigEndian>(narrow(
+            self.entries.len(),
+            "too many entries for a u32 count",
+        )?)?;
         for entry in &self.entries {
             writer.write_u32::<BigEndian>(entry.sample_count)?;
             writer.write_i32::<BigEndian>(entry.sample_offset)?;
@@ -166,7 +170,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let expected: &[u8] = &[
             0x00, 0x00, 0x00, 0x00, // version(0) + flags(0)
@@ -209,7 +213,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
         assert_eq!(
             buf[8], 1,
             "version byte must be 1 when any offset is negative"
@@ -229,7 +233,7 @@ mod tests {
     fn test_ctts_version0_offset_beyond_i32_max_errors() {
         // Version 0 offsets are unsigned; a value above i32::MAX but within
         // u32 range is legal and must not be misread as negative.
-        let raw_offset: u32 = i32::MAX as u32 + 1000;
+        let raw_offset: u32 = i32::MAX.cast_unsigned() + 1000;
         let mut buf = Vec::new();
         buf.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // version(0) + flags
         buf.extend_from_slice(&1u32.to_be_bytes()); // entry_count
@@ -237,7 +241,7 @@ mod tests {
         buf.extend_from_slice(&raw_offset.to_be_bytes()); // sample_offset (unsigned)
 
         let mut full = Vec::new();
-        let size = HEADER_SIZE + buf.len() as u64;
+        let size = HEADER_SIZE + usize_to_u64(buf.len());
         BoxHeader::new(BoxType::CttsBox, size)
             .write(&mut full)
             .unwrap();

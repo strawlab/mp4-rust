@@ -1,3 +1,4 @@
+use crate::num::{narrow, to_usize};
 use byteorder::{BigEndian, WriteBytesExt};
 use std::io::{Seek, SeekFrom, Write};
 
@@ -88,7 +89,10 @@ impl<W: Write + Seek> Mp4Writer<W> {
     }
 
     pub fn add_track(&mut self, config: &TrackConfig) -> Result<()> {
-        let track_id = self.tracks.len() as u32 + 1;
+        if config.timescale == 0 {
+            return Err(Error::InvalidData("track timescale must not be 0"));
+        }
+        let track_id = narrow::<u32, _>(self.tracks.len(), "too many tracks")? + 1;
         let track = Mp4TrackWriter::new(track_id, config);
         self.tracks.push(track);
         Ok(())
@@ -103,7 +107,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             return Err(Error::TrakNotFound(track_id));
         }
 
-        if let Some(track) = self.tracks.get_mut(track_id as usize - 1) {
+        if let Some(track) = self.tracks.get_mut(to_usize(track_id) - 1) {
             track.set_edit_list(edit_list);
             Ok(())
         } else {
@@ -122,7 +126,7 @@ impl<W: Write + Seek> Mp4Writer<W> {
             return Err(Error::TrakNotFound(track_id));
         }
 
-        let track_dur = if let Some(ref mut track) = self.tracks.get_mut(track_id as usize - 1) {
+        let track_dur = if let Some(ref mut track) = self.tracks.get_mut(to_usize(track_id) - 1) {
             track.write_sample(&mut self.writer, sample, self.timescale)?
         } else {
             return Err(Error::TrakNotFound(track_id));
@@ -143,7 +147,8 @@ impl<W: Write + Seek> Mp4Writer<W> {
             self.writer.write_u64::<BigEndian>(mdat_size)?;
         } else {
             self.writer.seek(SeekFrom::Start(self.mdat_pos))?;
-            self.writer.write_u32::<BigEndian>(mdat_size as u32)?;
+            self.writer
+                .write_u32::<BigEndian>(narrow(mdat_size, "mdat size")?)?;
         }
         self.writer.seek(SeekFrom::Start(mdat_end))?;
         Ok(())

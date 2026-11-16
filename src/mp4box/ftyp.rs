@@ -6,6 +6,7 @@ use crate::mp4box::{
     BoxHeader, BoxType, Error, FourCC, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox, box_start,
     skip_bytes_to,
 };
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct FtypBox {
@@ -22,7 +23,7 @@ impl FtypBox {
 
     #[must_use]
     pub fn get_size(&self) -> u64 {
-        HEADER_SIZE + 8 + (4 * self.compatible_brands.len() as u64)
+        HEADER_SIZE + 8 + (4 * usize_to_u64(self.compatible_brands.len()))
     }
 }
 
@@ -115,7 +116,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

@@ -109,6 +109,8 @@ pub(crate) mod vmhd;
 pub(crate) mod vp09;
 pub(crate) mod vpcc;
 
+use crate::num::narrow;
+
 pub use avc1::{Avc1Box, AvcCBox, AvcCHighProfileExt, NalUnit};
 pub use co64::Co64Box;
 pub use cslg::CslgBox;
@@ -348,7 +350,7 @@ impl BoxHeader {
             writer.write_u64::<BigEndian>(self.size)?;
             Ok(16)
         } else {
-            writer.write_u32::<BigEndian>(self.size as u32)?;
+            writer.write_u32::<BigEndian>(narrow(self.size, "box size")?)?;
             writer.write_u32::<BigEndian>(self.name.into())?;
             Ok(8)
         }

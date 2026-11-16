@@ -14,6 +14,7 @@ use crate::mp4box::{
     smhd::SmhdBox, stco::StcoBox, stsc::StscEntry, stss::StssBox, stts::SttsEntry, tx3g::Tx3gBox,
     vmhd::VmhdBox, vp09::Vp09Box,
 };
+use crate::num::{narrow, to_usize};
 use crate::{
     AacConfig, AudioObjectType, AvcConfig, AvcProfile, BoxType, Bytes, ChannelConfig, Error,
     FourCC, HevcConfig, MediaConfig, MediaType, Mp4Sample, Result, SampleFreqIndex, TrackType,
@@ -37,7 +38,7 @@ pub struct EditListEntry {
 }
 
 fn duration_to_ticks(duration: Duration, timescale: u32) -> u64 {
-    (duration.as_nanos() * u128::from(timescale) / 1_000_000_000) as u64
+    u64::try_from(duration.as_nanos() * u128::from(timescale) / 1_000_000_000).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,7 +416,7 @@ impl Mp4Track {
             return Err(Error::InvalidData("must have either stco or co64 boxes"));
         }
         if let Some(ref stco) = self.trak.mdia.minf.stbl.stco {
-            if let Some(offset) = (chunk_id as usize)
+            if let Some(offset) = to_usize(chunk_id)
                 .checked_sub(1)
                 .and_then(|idx| stco.entries.get(idx))
             {
@@ -427,7 +428,7 @@ impl Mp4Track {
                 chunk_id,
             ));
         } else if let Some(ref co64) = self.trak.mdia.minf.stbl.co64 {
-            if let Some(offset) = (chunk_id as usize)
+            if let Some(offset) = to_usize(chunk_id)
                 .checked_sub(1)
                 .and_then(|idx| co64.entries.get(idx))
             {
@@ -472,7 +473,7 @@ impl Mp4Track {
             if let Some(trun) = &traf.trun {
                 let sample_count = trun.sample_count;
                 if sample_count > (global_idx - offset) {
-                    return Some((traf_idx, (global_idx - offset) as _));
+                    return Some((traf_idx, to_usize(global_idx - offset)));
                 }
                 // No overflow: the sum is at most global_idx.
                 offset += sample_count;
@@ -487,7 +488,7 @@ impl Mp4Track {
             if stsz.sample_size > 0 {
                 return Ok(stsz.sample_size);
             }
-            if let Some(size) = (sample_id as usize)
+            if let Some(size) = to_usize(sample_id)
                 .checked_sub(1)
                 .and_then(|idx| stsz.sample_sizes.get(idx))
             {
@@ -582,7 +583,8 @@ impl Mp4Track {
                     ))?;
             }
 
-            let first_sample_in_trun = sample_id - sample_idx as u32;
+            let first_sample_in_trun =
+                sample_id - narrow::<u32, _>(sample_idx, "trun sample index")?;
             for i in first_sample_in_trun..sample_id {
                 sample_offset = sample_offset
                     .checked_add(u64::from(self.sample_size(i)?))
@@ -676,7 +678,8 @@ impl Mp4Track {
 
     fn is_sync_sample(&self, sample_id: u32) -> bool {
         if !self.trafs.is_empty() {
-            let sample_sizes_count = self.sample_count() / self.trafs.len() as u32;
+            let sample_sizes_count =
+                self.sample_count() / u32::try_from(self.trafs.len()).unwrap_or(u32::MAX);
             return sample_id == 1
                 || (sample_sizes_count != 0 && sample_id.is_multiple_of(sample_sizes_count));
         }
@@ -708,11 +711,11 @@ impl Mp4Track {
         // file can make arbitrarily large: the buffer grows only as data is
         // actually read.
         reader.seek(SeekFrom::Start(sample_offset))?;
-        let mut buffer = Vec::with_capacity(cmp::min(sample_size, 1 << 24) as usize);
+        let mut buffer = Vec::with_capacity(to_usize(cmp::min(sample_size, 1 << 24)));
         reader
             .take(u64::from(sample_size))
             .read_to_end(&mut buffer)?;
-        if buffer.len() != sample_size as usize {
+        if buffer.len() != to_usize(sample_size) {
             return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
 
@@ -940,7 +943,7 @@ impl Mp4TrackWriter {
         self.chunk_buffer.extend_from_slice(&sample.bytes);
         self.chunk_samples += 1;
         self.chunk_duration += sample.duration;
-        self.update_sample_sizes(sample.bytes.len() as u32);
+        self.update_sample_sizes(narrow(sample.bytes.len(), "sample larger than 4 GiB")?);
         self.update_sample_times(sample.duration);
         self.update_rendering_offsets(sample.rendering_offset);
         self.update_sync_samples(sample.is_sync);
@@ -954,8 +957,8 @@ impl Mp4TrackWriter {
         Ok(self.trak.tkhd.duration)
     }
 
-    fn chunk_count(&self) -> u32 {
-        self.chunk_offsets.len() as u32
+    fn chunk_count(&self) -> Result<u32> {
+        narrow(self.chunk_offsets.len(), "more than 2^32 chunks")
     }
 
     fn update_sample_to_chunk(&mut self, chunk_id: u32) {
@@ -986,7 +989,7 @@ impl Mp4TrackWriter {
 
         writer.write_all(&self.chunk_buffer)?;
 
-        self.update_sample_to_chunk(self.chunk_count() + 1);
+        self.update_sample_to_chunk(self.chunk_count()? + 1);
         self.update_chunk_offsets(chunk_offset);
 
         self.chunk_buffer.clear();
@@ -1041,13 +1044,21 @@ impl Mp4TrackWriter {
             let entries = self
                 .edit_list
                 .iter()
-                .map(|entry| ElstEntry {
-                    segment_duration: duration_to_ticks(entry.segment_duration, movie_timescale),
-                    media_time: duration_to_ticks(entry.media_time, media_timescale) as i64,
-                    media_rate: entry.media_rate,
-                    media_rate_fraction: entry.media_rate_fraction,
+                .map(|entry| {
+                    Ok(ElstEntry {
+                        segment_duration: duration_to_ticks(
+                            entry.segment_duration,
+                            movie_timescale,
+                        ),
+                        media_time: narrow(
+                            duration_to_ticks(entry.media_time, media_timescale),
+                            "edit list media_time too large",
+                        )?,
+                        media_rate: entry.media_rate,
+                        media_rate_fraction: entry.media_rate_fraction,
+                    })
                 })
-                .collect();
+                .collect::<Result<_>>()?;
             self.trak.edts = Some(EdtsBox {
                 elst: Some(ElstBox {
                     version: 0,

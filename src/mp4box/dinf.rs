@@ -6,6 +6,8 @@ use crate::mp4box::{
     ReadBytesExt, Result, WriteBox, WriteBytesExt, box_start, read_box_header_ext, skip_box,
     skip_bytes_to, write_box_header_ext,
 };
+use crate::num::narrow;
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DinfBox {
@@ -218,7 +220,7 @@ impl UrlBox {
         let mut size = HEADER_SIZE + HEADER_EXT_SIZE;
 
         if !self.location.is_empty() {
-            size += self.location.len() as u64 + 1;
+            size += usize_to_u64(self.location.len()) + 1;
         }
 
         size
@@ -254,7 +256,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for UrlBox {
             .checked_sub(HEADER_SIZE + HEADER_EXT_SIZE)
             .ok_or(Error::InvalidData("url size too small"))?;
 
-        let mut buf = vec![0u8; buf_size as usize];
+        let mut buf = vec![0u8; narrow(buf_size, "url box too large")?];
         reader.read_exact(&mut buf)?;
         if let Some(end) = buf.iter().position(|&b| b == b'\0') {
             buf.truncate(end);

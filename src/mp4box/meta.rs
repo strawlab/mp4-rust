@@ -8,6 +8,8 @@ use crate::mp4box::{
     BigEndian, BoxHeader, BoxType, Error, FourCC, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox,
     ReadBytesExt, Result, SeekFrom, Write, WriteBox, box_start, skip_box, write_box_header_ext,
 };
+use crate::num::narrow;
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "hdlr")]
@@ -50,7 +52,7 @@ impl MetaBox {
                 size += hdlr.box_size()
                     + data
                         .iter()
-                        .map(|(_, data)| data.len() as u64 + HEADER_SIZE)
+                        .map(|(_, data)| usize_to_u64(data.len()) + HEADER_SIZE)
                         .sum::<u64>();
             }
         }
@@ -105,7 +107,7 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
                 reader.seek(SeekFrom::Current(-8))?;
             } else {
                 // Looks like we actually have a bad version number or flags.
-                let v = (extended_header >> 24) as u8;
+                let [v, ..] = extended_header.to_be_bytes();
                 return Err(Error::UnsupportedBoxVersion(BoxType::MetaBox, v));
             }
         }
@@ -176,7 +178,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for MetaBox {
                 if name == BoxType::HdlrBox {
                     skip_box(reader, s)?;
                 } else {
-                    let mut box_data = vec![0; (s - HEADER_SIZE) as usize];
+                    // read_within checked that s is at least HEADER_SIZE.
+                    let mut box_data = vec![0; narrow(s - HEADER_SIZE, "box too large")?];
                     reader.read_exact(&mut box_data)?;
 
                     data.push((name, box_data));
@@ -214,7 +217,8 @@ impl<W: Write> WriteBox<&mut W> for MetaBox {
             }
             Self::Unknown { data, .. } => {
                 for (box_type, data) in data {
-                    BoxHeader::new(*box_type, data.len() as u64 + HEADER_SIZE).write(writer)?;
+                    BoxHeader::new(*box_type, usize_to_u64(data.len()) + HEADER_SIZE)
+                        .write(writer)?;
                     writer.write_all(data)?;
                 }
             }
@@ -235,7 +239,7 @@ mod tests {
 
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -254,7 +258,7 @@ mod tests {
 
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -298,7 +302,7 @@ mod tests {
 
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

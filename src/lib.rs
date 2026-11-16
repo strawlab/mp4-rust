@@ -69,6 +69,7 @@ use std::fs::File;
 use std::io::BufReader;
 
 mod error;
+mod num;
 pub use error::Error;
 
 pub type Result<T> = std::result::Result<T, Error>;

@@ -7,6 +7,7 @@ use crate::mp4box::{
     BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
     box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
 };
+use crate::num::usize_to_u64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct EmsgBox {
@@ -27,8 +28,8 @@ impl EmsgBox {
         HEADER_SIZE + HEADER_EXT_SIZE +
             4 + // id
             Self::time_size(version) +
-            (scheme_id_uri.len() + 1) as u64 +
-            (value.len() as u64 + 1)
+            (usize_to_u64(scheme_id_uri.len()) + 1) +
+            (usize_to_u64(value.len()) + 1)
     }
 
     fn time_size(version: u8) -> u64 {
@@ -47,7 +48,7 @@ impl Mp4Box for EmsgBox {
 
     fn box_size(&self) -> u64 {
         Self::size_without_message(self.version, &self.scheme_id_uri, &self.value)
-            + self.message_data.len() as u64
+            + usize_to_u64(self.message_data.len())
     }
 
     fn to_json(&self) -> Result<String> {
@@ -99,10 +100,13 @@ impl<R: Read + Seek> ReadBox<&mut R> for EmsgBox {
             _ => return Err(Error::InvalidData("version must be 0 or 1")),
         };
 
-        let message_size = size - Self::size_without_message(version, &scheme_id_uri, &value);
-        let mut message_data = Vec::with_capacity(message_size as usize);
-        for _ in 0..message_size {
-            message_data.push(reader.read_u8()?);
+        let message_size = size
+            .checked_sub(Self::size_without_message(version, &scheme_id_uri, &value))
+            .ok_or(Error::InvalidData("emsg strings extend beyond the box"))?;
+        let mut message_data = Vec::new();
+        reader.take(message_size).read_to_end(&mut message_data)?;
+        if usize_to_u64(message_data.len()) != message_size {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
 
         skip_bytes_to(reader, start + size)?;
@@ -206,7 +210,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -233,7 +237,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

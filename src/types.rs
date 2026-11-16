@@ -25,7 +25,9 @@ impl FixedPointU8 {
 
     #[must_use]
     pub fn value(&self) -> u8 {
-        self.0.to_integer() as u8
+        // The denominator is always 2^(bits/2), so the integer part fits
+        // (rounded toward zero).
+        u8::try_from(self.0.to_integer()).unwrap_or_default()
     }
 
     #[must_use]
@@ -50,7 +52,9 @@ impl FixedPointI8 {
 
     #[must_use]
     pub fn value(&self) -> i8 {
-        self.0.to_integer() as i8
+        // The denominator is always 2^(bits/2), so the integer part fits
+        // (rounded toward zero).
+        i8::try_from(self.0.to_integer()).unwrap_or_default()
     }
 
     #[must_use]
@@ -75,7 +79,9 @@ impl FixedPointU16 {
 
     #[must_use]
     pub fn value(&self) -> u16 {
-        self.0.to_integer() as u16
+        // The denominator is always 2^(bits/2), so the integer part fits
+        // (rounded toward zero).
+        u16::try_from(self.0.to_integer()).unwrap_or_default()
     }
 
     #[must_use]
@@ -746,4 +752,24 @@ impl<'a, T: Metadata<'a>> Metadata<'a> for Option<T> {
     fn summary(&self) -> Option<Cow<'_, str>> {
         self.as_ref().and_then(Metadata::summary)
     }
+}
+
+/// Fieldless enums to their discriminants, as written to files.
+macro_rules! discriminant_into {
+    ($($enum:ty => $int:ty),*) => {
+        $(
+            impl From<$enum> for $int {
+                fn from(value: $enum) -> $int {
+                    value as $int
+                }
+            }
+        )*
+    };
+}
+
+discriminant_into! {
+    AudioObjectType => u8,
+    SampleFreqIndex => u8,
+    ChannelConfig => u8,
+    DataType => u32
 }

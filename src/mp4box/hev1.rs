@@ -6,6 +6,7 @@ use crate::mp4box::{
     BoxHeader, BoxType, Error, FixedPointU16, HEADER_SIZE, HevcConfig, Mp4Box, ReadBox, Result,
     WriteBox, box_start, skip_bytes, skip_bytes_to, value_u32, write_zeros,
 };
+use crate::num::{narrow, to_usize, usize_to_u64};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Hev1Box {
@@ -201,7 +202,13 @@ impl Mp4Box for HvcCBox {
             + self
                 .arrays
                 .iter()
-                .map(|a| 3 + a.nalus.iter().map(|x| 2 + x.data.len() as u64).sum::<u64>())
+                .map(|a| {
+                    3 + a
+                        .nalus
+                        .iter()
+                        .map(|x| 2 + usize_to_u64(x.data.len()))
+                        .sum::<u64>()
+                })
                 .sum::<u64>()
     }
 
@@ -272,15 +279,15 @@ impl<R: Read + Seek> ReadBox<&mut R> for HvcCBox {
 
         let num_of_arrays = reader.read_u8()?;
 
-        let mut arrays = Vec::with_capacity(num_of_arrays as _);
+        let mut arrays = Vec::with_capacity(to_usize(num_of_arrays));
         for _ in 0..num_of_arrays {
             let params = reader.read_u8()?;
             let num_nalus = reader.read_u16::<BigEndian>()?;
-            let mut nalus = Vec::with_capacity(num_nalus as usize);
+            let mut nalus = Vec::with_capacity(to_usize(num_nalus));
 
             for _ in 0..num_nalus {
                 let size = reader.read_u16::<BigEndian>()?;
-                let mut data = vec![0; size as usize];
+                let mut data = vec![0; usize::from(size)];
 
                 reader.read_exact(&mut data)?;
 
@@ -346,10 +353,13 @@ impl<W: Write> WriteBox<&mut W> for HvcCBox {
         writer.write_u8(
             constant_frame_rate | num_temporal_layers | temporal_id_nested | length_size_minus_one,
         )?;
-        writer.write_u8(self.arrays.len() as u8)?;
+        writer.write_u8(narrow(
+            self.arrays.len(),
+            "too many entries for a u8 count",
+        )?)?;
         for arr in &self.arrays {
             writer.write_u8((arr.nal_unit_type & 0b0011_1111) | u8::from(arr.completeness) << 7)?;
-            writer.write_u16::<BigEndian>(arr.nalus.len() as _)?;
+            writer.write_u16::<BigEndian>(narrow(arr.nalus.len(), "too long for a u16 length")?)?;
 
             for nalu in &arr.nalus {
                 writer.write_u16::<BigEndian>(nalu.size)?;
@@ -401,7 +411,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();

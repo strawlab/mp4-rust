@@ -6,6 +6,7 @@ use crate::mp4box::{
     BoxHeader, BoxType, Error, HEADER_EXT_SIZE, HEADER_SIZE, Mp4Box, ReadBox, Result, WriteBox,
     box_start, read_box_header_ext, skip_bytes_to, write_box_header_ext,
 };
+use crate::num::narrow;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct TfdtBox {
@@ -85,7 +86,10 @@ impl<W: Write> WriteBox<&mut W> for TfdtBox {
         if self.version == 1 {
             writer.write_u64::<BigEndian>(self.base_media_decode_time)?;
         } else if self.version == 0 {
-            writer.write_u32::<BigEndian>(self.base_media_decode_time as u32)?;
+            writer.write_u32::<BigEndian>(narrow(
+                self.base_media_decode_time,
+                "tfdt base_media_decode_time needs version 1",
+            )?)?;
         } else {
             return Err(Error::InvalidData("version must be 0 or 1"));
         }
@@ -109,7 +113,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -129,7 +133,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
-        assert_eq!(buf.len(), src_box.box_size() as usize);
+        assert_eq!(buf.len(), usize::try_from(src_box.box_size()).unwrap());
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
