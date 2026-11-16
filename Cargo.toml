@@ -15,14 +15,14 @@ include = ["src", "benches", "Cargo.toml", "README", "LICENSE"]
 
 [dependencies]
 thiserror = "2.0.21"
-byteorder = "1"
-bytes = "1.1.0"
-num-rational = { version = "0.4.0", features = ["serde"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+byteorder = "1.5.0"
+bytes = "1.12.1"
+num-rational = { version = "0.4.2", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 
 [dev-dependencies]
-criterion = "0.3"
+criterion = "0.8.2"
 
 [[bench]]
 name = "bench_main"
