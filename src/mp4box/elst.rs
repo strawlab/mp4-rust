@@ -55,11 +55,7 @@ impl ElstBox {
                 || entry.media_time > i32::MAX as i64
                 || entry.media_time < i32::MIN as i64
         });
-        if needs_v1 {
-            1
-        } else {
-            0
-        }
+        if needs_v1 { 1 } else { 0 }
     }
 }
 

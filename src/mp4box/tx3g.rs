@@ -66,10 +66,16 @@ impl Mp4Box for Tx3gBox {
     }
 
     fn summary(&self) -> Result<String> {
-        let s = format!("data_reference_index={} horizontal_justification={} vertical_justification={} rgba={}{}{}{}",
-            self.data_reference_index, self.horizontal_justification,
-            self.vertical_justification, self.bg_color_rgba.red,
-            self.bg_color_rgba.green, self.bg_color_rgba.blue, self.bg_color_rgba.alpha);
+        let s = format!(
+            "data_reference_index={} horizontal_justification={} vertical_justification={} rgba={}{}{}{}",
+            self.data_reference_index,
+            self.horizontal_justification,
+            self.vertical_justification,
+            self.bg_color_rgba.red,
+            self.bg_color_rgba.green,
+            self.bg_color_rgba.blue,
+            self.bg_color_rgba.alpha
+        );
         Ok(s)
     }
 }

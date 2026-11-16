@@ -1,6 +1,6 @@
+use crate::Mp4Box;
 use crate::mp4box::vpcc::VpccBox;
 use crate::mp4box::*;
-use crate::Mp4Box;
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]

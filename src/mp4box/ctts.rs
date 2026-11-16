@@ -74,8 +74,9 @@ impl<R: Read + Seek> ReadBox<&mut R> for CttsBox {
 
         let header_size = HEADER_SIZE + HEADER_EXT_SIZE;
         let entry_count = reader.read_u32::<BigEndian>()?;
-        let entry_size = size_of::<u32>() + size_of::<i32>(); // sample_count + sample_offset
-                                                              // (sample_offset might be a u32, but the size is the same.)
+        // sample_count + sample_offset (sample_offset might be a u32, but the
+        // size is the same)
+        let entry_size = size_of::<u32>() + size_of::<i32>();
         let other_size = size_of::<i32>(); // entry_count
         if u64::from(entry_count)
             > size
