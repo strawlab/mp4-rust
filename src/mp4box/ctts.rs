@@ -208,7 +208,10 @@ mod tests {
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
         assert_eq!(buf.len(), src_box.box_size() as usize);
-        assert_eq!(buf[8], 1, "version byte must be 1 when any offset is negative");
+        assert_eq!(
+            buf[8], 1,
+            "version byte must be 1 when any offset is negative"
+        );
 
         let mut reader = Cursor::new(&buf);
         let header = BoxHeader::read(&mut reader).unwrap();
@@ -233,7 +236,9 @@ mod tests {
 
         let mut full = Vec::new();
         let size = HEADER_SIZE + buf.len() as u64;
-        BoxHeader::new(BoxType::CttsBox, size).write(&mut full).unwrap();
+        BoxHeader::new(BoxType::CttsBox, size)
+            .write(&mut full)
+            .unwrap();
         full.extend_from_slice(&buf);
 
         let mut reader = Cursor::new(&full);
