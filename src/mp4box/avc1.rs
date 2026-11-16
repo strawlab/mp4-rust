@@ -171,6 +171,8 @@ pub struct AvcCBox {
     pub avc_profile_indication: u8,
     pub profile_compatibility: u8,
     pub avc_level_indication: u8,
+    /// The size in bytes of the NAL unit length fields in the samples, minus
+    /// one: 0, 1 or 3. Only the low two bits are written.
     pub length_size_minus_one: u8,
     pub sequence_parameter_sets: Vec<NalUnit>,
     pub picture_parameter_sets: Vec<NalUnit>,
@@ -234,7 +236,7 @@ impl AvcCBox {
             avc_profile_indication: sps[1],
             profile_compatibility: sps[2],
             avc_level_indication: sps[3],
-            length_size_minus_one: 0xff, // length_size = 4
+            length_size_minus_one: 3, // NAL unit lengths are 4 bytes
             sequence_parameter_sets: vec![NalUnit::from(sps)],
             picture_parameter_sets: vec![NalUnit::from(pps)],
             high_profile_ext,
@@ -441,7 +443,7 @@ impl<W: Write> WriteBox<&mut W> for AvcCBox {
         writer.write_u8(self.avc_profile_indication)?;
         writer.write_u8(self.profile_compatibility)?;
         writer.write_u8(self.avc_level_indication)?;
-        writer.write_u8(self.length_size_minus_one | 0xFC)?;
+        writer.write_u8((self.length_size_minus_one & 0x3) | 0xFC)?;
         writer.write_u8(self.sequence_parameter_sets.len() as u8 | 0xE0)?;
         for sps in self.sequence_parameter_sets.iter() {
             sps.write(writer)?;
@@ -604,9 +606,7 @@ mod tests {
         assert_eq!(ext(&SPS_BASELINE), None);
     }
 
-    /// Write and read back `src_box`. `AvcCBox::new` stores
-    /// `length_size_minus_one` as 0xFF and reading keeps its low two bits, so
-    /// compare with [`normalized`].
+    /// Write and read back `src_box`.
     fn roundtrip(src_box: &AvcCBox) -> (Vec<u8>, AvcCBox) {
         let mut buf = Vec::new();
         src_box.write_box(&mut buf).unwrap();
@@ -618,20 +618,26 @@ mod tests {
         (buf, dst_box)
     }
 
-    fn normalized(mut avcc: AvcCBox) -> AvcCBox {
-        avcc.length_size_minus_one &= 0x3;
-        avcc
-    }
-
     #[test]
     fn test_avcc_444_bytes() {
         let pps = [0x68, 0xCE, 0x38, 0x80];
         let src_box = AvcCBox::new(&SPS_444, &pps);
         let (buf, dst_box) = roundtrip(&src_box);
-        assert_eq!(normalized(src_box), dst_box);
+        assert_eq!(src_box, dst_box);
         // The extension follows the PPS: reserved bits set, chroma_format 3,
         // 8 bit luma and chroma, no SPS extensions.
         assert_eq!(buf[buf.len() - 4..], [0xFF, 0xF8, 0xF8, 0x00]);
+    }
+
+    #[test]
+    fn test_avcc_new_length_size() {
+        // 4 byte NAL unit lengths, as the samples are written. This survives
+        // a round trip unchanged.
+        let src_box = AvcCBox::new(&SPS_HIGH, &[0x68, 0xCE, 0x38, 0x80]);
+        assert_eq!(src_box.length_size_minus_one, 3);
+        let (buf, dst_box) = roundtrip(&src_box);
+        assert_eq!(buf[HEADER_SIZE as usize + 4], 0xFF);
+        assert_eq!(dst_box.length_size_minus_one, 3);
     }
 
     #[test]
@@ -641,10 +647,10 @@ mod tests {
         let mut src_box = AvcCBox::new(&SPS_HIGH, &[0x68, 0xCE, 0x38, 0x80]);
         src_box.high_profile_ext = None;
         let (_, dst_box) = roundtrip(&src_box);
-        assert_eq!(normalized(src_box), dst_box);
+        assert_eq!(src_box, dst_box);
 
         let src_box = AvcCBox::new(&SPS_BASELINE, &[0x68, 0xCE, 0x38, 0x80]);
         let (_, dst_box) = roundtrip(&src_box);
-        assert_eq!(normalized(src_box), dst_box);
+        assert_eq!(src_box, dst_box);
     }
 }
