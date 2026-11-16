@@ -244,9 +244,9 @@ impl<R: Read + Seek> ReadBox<&mut R> for HvcCBox {
     fn read_box(reader: &mut R, _size: u64) -> Result<Self> {
         let configuration_version = reader.read_u8()?;
         let params = reader.read_u8()?;
-        let general_profile_space = params & 0b11000000 >> 6;
-        let general_tier_flag = (params & 0b00100000 >> 5) > 0;
-        let general_profile_idc = params & 0b00011111;
+        let general_profile_space = (params & 0b1100_0000) >> 6;
+        let general_tier_flag = params & 0b0010_0000 != 0;
+        let general_profile_idc = params & 0b0001_1111;
 
         let general_profile_compatibility_flags = reader.read_u32::<BigEndian>()?;
         let general_constraint_indicator_flag = reader.read_u48::<BigEndian>()?;
@@ -259,10 +259,10 @@ impl<R: Read + Seek> ReadBox<&mut R> for HvcCBox {
         let avg_frame_rate = reader.read_u16::<BigEndian>()?;
 
         let params = reader.read_u8()?;
-        let constant_frame_rate = params & 0b11000000 >> 6;
-        let num_temporal_layers = params & 0b00111000 >> 3;
-        let temporal_id_nested = (params & 0b00000100 >> 2) > 0;
-        let length_size_minus_one = params & 0b000011;
+        let constant_frame_rate = (params & 0b1100_0000) >> 6;
+        let num_temporal_layers = (params & 0b0011_1000) >> 3;
+        let temporal_id_nested = params & 0b0000_0100 != 0;
+        let length_size_minus_one = params & 0b0000_0011;
 
         let num_of_arrays = reader.read_u8()?;
 
@@ -282,8 +282,8 @@ impl<R: Read + Seek> ReadBox<&mut R> for HvcCBox {
             }
 
             arrays.push(HvcCArray {
-                completeness: (params & 0b10000000) > 0,
-                nal_unit_type: params & 0b111111,
+                completeness: params & 0b1000_0000 != 0,
+                nal_unit_type: params & 0b0011_1111,
                 nalus,
             });
         }
@@ -342,7 +342,7 @@ impl<W: Write> WriteBox<&mut W> for HvcCBox {
         )?;
         writer.write_u8(self.arrays.len() as u8)?;
         for arr in &self.arrays {
-            writer.write_u8((arr.nal_unit_type & 0b111111) | u8::from(arr.completeness) << 7)?;
+            writer.write_u8((arr.nal_unit_type & 0b0011_1111) | u8::from(arr.completeness) << 7)?;
             writer.write_u16::<BigEndian>(arr.nalus.len() as _)?;
 
             for nalu in &arr.nalus {
@@ -373,6 +373,23 @@ mod tests {
             depth: 24,
             hvcc: HvcCBox {
                 configuration_version: 1,
+                // Every packed field nonzero and distinct from its
+                // neighbours, so a misplaced mask or shift shows.
+                general_profile_space: 2,
+                general_tier_flag: true,
+                general_profile_idc: 1,
+                constant_frame_rate: 1,
+                num_temporal_layers: 5,
+                temporal_id_nested: true,
+                length_size_minus_one: 3,
+                arrays: vec![HvcCArray {
+                    completeness: true,
+                    nal_unit_type: 33,
+                    nalus: vec![HvcCArrayNalu {
+                        size: 2,
+                        data: vec![0x42, 0x01],
+                    }],
+                }],
                 ..Default::default()
             },
         };
